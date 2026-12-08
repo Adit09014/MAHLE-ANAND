@@ -1227,7 +1227,7 @@ export const NominateView: React.FC<NominateViewProps> = ({
                 {isAnnual && cat?.citationWatermark && !f.citation && (
                   <div
                     aria-hidden="true"
-                    className="pointer-events-none select-none absolute inset-0 px-3.5 py-2.5 text-xs text-slate-400/80 italic whitespace-pre-wrap leading-relaxed"
+                    className="pointer-events-none select-none absolute inset-0 z-10 px-3.5 py-2.5 text-xs text-slate-400/90 italic whitespace-pre-wrap leading-relaxed"
                   >
                     {activeCategory === "torchbearer"
                       ? `${cat.citationWatermark} (${f.torchBearerValue})`
@@ -1236,7 +1236,7 @@ export const NominateView: React.FC<NominateViewProps> = ({
                 )}
                 <textarea
                   rows={5}
-                  className={`${inputCls} relative bg-transparent`}
+                  className={inputCls}
                   placeholder={
                     isAnnual && cat?.citationWatermark
                       ? ""
@@ -1256,14 +1256,30 @@ export const NominateView: React.FC<NominateViewProps> = ({
               label="Business Impact"
               helpText={`${impactWords} / 250 words`}
             >
-              <textarea
-                rows={4}
-                className={inputCls}
-                placeholder="Preferably detail measurable business impact and ROI in bullet points."
-                value={f.businessImpact}
-                disabled={!open}
-                onChange={handleImpactChange}
-              />
+              <div className="relative">
+                {isAnnual && cat?.impactWatermark && !f.businessImpact && (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none select-none absolute inset-0 z-10 px-3.5 py-2.5 text-xs text-slate-400/90 italic whitespace-pre-wrap leading-relaxed"
+                  >
+                    {activeCategory === "torchbearer"
+                      ? `${cat.impactWatermark} (${f.torchBearerValue})`
+                      : cat.impactWatermark}
+                  </div>
+                )}
+                <textarea
+                  rows={4}
+                  className={inputCls}
+                  placeholder={
+                    isAnnual && cat?.impactWatermark
+                      ? ""
+                      : "Preferably detail measurable business impact and ROI in bullet points."
+                  }
+                  value={f.businessImpact}
+                  disabled={!open}
+                  onChange={handleImpactChange}
+                />
+              </div>
             </Field>
           </div>
 
@@ -1366,7 +1382,7 @@ export const NominateView: React.FC<NominateViewProps> = ({
           )}
         </div>
 
-        {cat && (
+        {!isAnnual && cat && (
           <p className="mt-4 rounded-xl bg-blue-900/5 p-3.5 text-xs leading-relaxed text-blue-900/70 border border-blue-900/10">
             <strong className="font-bold text-blue-950">{cat.name}:</strong> {cat.blurb}
           </p>

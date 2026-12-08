@@ -14,6 +14,7 @@ export interface Category {
   blurb: string;
   splitByGender?: boolean;
   citationWatermark?: string;
+  impactWatermark?: string;
   prize?: string;
   teamAward?: boolean;
   femaleOnly?: boolean;

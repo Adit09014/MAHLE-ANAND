@@ -487,7 +487,7 @@ export default function RRAdmin() {
             {mobileMenuOpen ? <X size={20} /> : <Menu size={20} />}
           </button>
           <BrandMark url={brand.logoUrl} className="h-7 max-w-[110px]" />
-          <span className="font-bold text-sm tracking-tight text-white">MAHLE ANAND Filter System</span>
+          <span className="font-bold text-sm tracking-tight text-white">MAHLE ANAND Filter Systems</span>
         </div>
         {currentUser && (
           <span className="text-xs font-semibold bg-white/10 px-2.5 py-1 rounded-full text-sky-200">
@@ -516,7 +516,7 @@ export default function RRAdmin() {
             <BrandMark url={brand.logoUrl} className="h-9 max-w-full w-auto" />
             <div>
               <h1 className="text-sm font-extrabold tracking-tight text-blue-950 leading-tight">
-                MAHLE ANAND Filter System
+                MAHLE ANAND Filter Systems
               </h1>
               <p className="text-[11px] font-medium text-slate-400">
                 Corporate Rewards
