@@ -1,15 +1,16 @@
 "use client";
 
 import React, { useState, useEffect, useMemo } from "react";
-import { Lock, Clock, Calendar, CheckCircle2, ShieldCheck, Eye, Sparkles, MessageSquare, Save, Check, FileText, Award, TrendingUp, ExternalLink, ChevronDown, ChevronUp, X, MapPin, Zap, RotateCcw } from "lucide-react";
-import { unitById, CATEGORIES, getMaxCategoriesForUnit, STAGES, getDynamicUnits } from "../lib/constants";
+import { Lock, Clock, Calendar, CheckCircle2, ShieldCheck, Eye, Sparkles, MessageSquare, Save, Check, FileText, Award, TrendingUp, ExternalLink, ChevronDown, ChevronUp, X, MapPin, Zap, RotateCcw, Users } from "lucide-react";
+import { unitById, CATEGORIES, ANNUAL_CATEGORIES, TORCH_BEARER_VALUES, MAX_ANNUAL_CFT_PARTICIPANTS, catById, getMaxCategoriesForUnit, STAGES, getDynamicUnits } from "../lib/constants";
 import { Cycle, Nomination } from "../lib/types";
-import { getCycleTimeline, getEffectiveEndDate, formatDatePretty, isHodEndorsementOpen } from "../lib/helpers";
+import { getCycleTimeline, getEffectiveEndDate, formatDatePretty, isHodEndorsementOpen, isAnnualCycle, formatCycleLabel, getNominationEndorseKey, getCftUniqueParticipants, getNominationAttachments } from "../lib/helpers";
 import Card from "../components/Card";
 import Label from "../components/Label";
 import Button from "../components/Button";
 import Pill from "../components/Pill";
 import Empty from "../components/Empty";
+import ProofPreviewModal from "../components/ProofPreviewModal";
 
 export interface HodViewProps {
   cycle: Cycle;
@@ -110,12 +111,44 @@ export const HodView: React.FC<HodViewProps> = ({
       return false;
     });
   }, [cycle.nominations, cycle.endorsed, unitId, allEmployees]);
+  const isAnnual = isAnnualCycle(cycle);
+  const activeCategories = isAnnual ? ANNUAL_CATEGORIES : CATEGORIES;
   const matchedKey = Object.keys(cycle.endorsed || {}).find(
     (k) => k.trim().toLowerCase() === (unitId || "").trim().toLowerCase()
   ) || unitId;
   const picks = (cycle.endorsed || {})[matchedKey] || {};
   const usedCats = Object.keys(picks).filter((c) => picks[c]);
-  const maxCategories = getMaxCategoriesForUnit(unitId);
+  const maxCategories = isAnnual ? 99 : getMaxCategoriesForUnit(unitId);
+
+  // Global endorsed nominations & unique participant counts per CFT project across ALL units (max 10 participants per project)
+  const cftEndorsedNomsByProject = useMemo(() => {
+    if (!isAnnual) return {} as Record<string, Nomination[]>;
+    const endorsedIds = new Set<string>();
+    Object.values(cycle.endorsed || {}).forEach((bySlot) => {
+      Object.values(bySlot || {}).forEach((id) => {
+        if (id) endorsedIds.add(id);
+      });
+    });
+    const byProj: Record<string, Nomination[]> = {};
+    (cycle.nominations || []).forEach((n) => {
+      if (n.category === "best_project_cft" && endorsedIds.has(n.id)) {
+        const key = (n.projectName || "").trim().toLowerCase();
+        if (key) {
+          byProj[key] = byProj[key] || [];
+          byProj[key].push(n);
+        }
+      }
+    });
+    return byProj;
+  }, [isAnnual, cycle.endorsed, cycle.nominations]);
+
+  const cftEndorsedCountByProject = useMemo(() => {
+    const counts: Record<string, number> = {};
+    Object.entries(cftEndorsedNomsByProject).forEach(([k, noms]) => {
+      counts[k] = getCftUniqueParticipants(noms).length;
+    });
+    return counts;
+  }, [cftEndorsedNomsByProject]);
   const timeline = getCycleTimeline(cycle);
   const hodPhase = timeline.hodEndorsement;
   const effectiveEnd = getEffectiveEndDate(hodPhase);
@@ -124,12 +157,13 @@ export const HodView: React.FC<HodViewProps> = ({
   const dynamicUnits = useMemo(() => getDynamicUnits(allEmployees), [allEmployees]);
 
   const unendorsedEligibleCategories = useMemo(() => {
-    return CATEGORIES.filter((cat) => {
+    return activeCategories.filter((cat) => {
+      if (isAnnual && (cat.id === "torchbearer" || cat.teamAward)) return false;
       if (picks[cat.id]) return false;
       const pool = mine.filter((n) => n.category === cat.id);
       return pool.length > 0;
     });
-  }, [picks, mine]);
+  }, [activeCategories, isAnnual, picks, mine]);
 
   const remainingQuota = Math.max(0, maxCategories - usedCats.length);
 
@@ -138,7 +172,8 @@ export const HodView: React.FC<HodViewProps> = ({
     const next = { ...picks };
     let currentUsed = Object.keys(next).filter((c) => next[c]).length;
 
-    CATEGORIES.forEach((cat) => {
+    activeCategories.forEach((cat) => {
+      if (isAnnual && (cat.id === "torchbearer" || cat.teamAward)) return;
       if (currentUsed >= maxCategories) return;
       if (next[cat.id]) return;
       const pool = mine.filter((n) => n.category === cat.id);
@@ -173,6 +208,7 @@ export const HodView: React.FC<HodViewProps> = ({
   const [expandedCitations, setExpandedCitations] = useState<Record<string, boolean>>({});
   const [expandedImpacts, setExpandedImpacts] = useState<Record<string, boolean>>({});
   const [selectedNomination, setSelectedNomination] = useState<Nomination | null>(null);
+  const [proofNom, setProofNom] = useState<Nomination | null>(null);
 
   const toggleExpandCitation = (id: string) => {
     setExpandedCitations((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -202,13 +238,23 @@ export const HodView: React.FC<HodViewProps> = ({
 
   const toggle = (nom: Nomination) => {
     if (isReadOnly || !open) return;
+    const slotKey = getNominationEndorseKey(nom, isAnnual);
     const next = { ...picks };
-    if (next[nom.category] === nom.id) {
-      next[nom.category] = ""; // Explicit withdrawal signal for server merge
+    if (next[slotKey] === nom.id) {
+      next[slotKey] = ""; // Explicit withdrawal signal for server merge
     } else {
-      if (!next[nom.category] && usedCats.length >= maxCategories)
+      if (isAnnual && nom.category === "best_project_cft") {
+        const projKey = (nom.projectName || "").trim().toLowerCase();
+        const existingNoms = projKey ? (cftEndorsedNomsByProject[projKey] || []) : [];
+        const nextUniqueCount = getCftUniqueParticipants([...existingNoms, nom]).length;
+        if (nextUniqueCount > MAX_ANNUAL_CFT_PARTICIPANTS) {
+          alert(`Endorsing this entry brings CFT project "${nom.projectName}" to ${nextUniqueCount} participants, exceeding the maximum ${MAX_ANNUAL_CFT_PARTICIPANTS}.`);
+          return;
+        }
+      } else if (!next[slotKey] && usedCats.length >= maxCategories) {
         return;
-      next[nom.category] = nom.id; // Enforces 1 employee per category
+      }
+      next[slotKey] = nom.id; // Enforces 1 employee per category/slot
     }
     const currentDraft = commentDrafts[nom.id];
     const nextNoms = (cycle.nominations || []).map((n) =>
@@ -263,7 +309,7 @@ export const HodView: React.FC<HodViewProps> = ({
                 >
                   {dynamicUnits.map((u) => (
                     <option key={u.id} value={u.id}>
-                      {u.name} ({u.kind === "Plant" ? "Plant · Max 4" : "Function · Max 2"})
+                      {u.name} {isAnnual ? "" : `(${u.kind === "Plant" ? "Plant · Max 4" : "Function · Max 2"})`}
                     </option>
                   ))}
                 </select>
@@ -275,7 +321,7 @@ export const HodView: React.FC<HodViewProps> = ({
           <div className="pt-2.5 border-t border-amber-200/80">
             <div className="flex items-center justify-between mb-1.5 flex-wrap gap-1">
               <span className="text-[11px] font-bold uppercase tracking-wider text-amber-900">
-                Department Endorsement Status ({month || cycle.month}):
+                Department Endorsement Status ({formatCycleLabel(cycle.month)}):
               </span>
               <span className="text-[11px] text-amber-800">
                 Click any department below to view and endorse candidates
@@ -354,7 +400,7 @@ export const HodView: React.FC<HodViewProps> = ({
           <div className="flex items-center gap-2 rounded-xl bg-white/10 border border-white/20 px-3.5 py-2 sm:px-4 sm:py-2.5 text-xs font-semibold backdrop-blur-md shrink-0">
             <Calendar size={14} className="text-sky-300" />
             <span className="text-sky-100">Recognition Cycle:</span>
-            {monthOptions && monthOptions.length > 0 && setMonth ? (
+            {!isAnnual && monthOptions && monthOptions.length > 0 && setMonth ? (
               <select
                 value={month}
                 onChange={(e) => setMonth(e.target.value)}
@@ -367,7 +413,7 @@ export const HodView: React.FC<HodViewProps> = ({
                 ))}
               </select>
             ) : (
-              <strong className="text-white">{cycle.month}</strong>
+              <strong className="text-white">{formatCycleLabel(cycle.month)}</strong>
             )}
           </div>
         </div>
@@ -379,10 +425,18 @@ export const HodView: React.FC<HodViewProps> = ({
           <ShieldCheck size={20} className="text-blue-800 shrink-0 mt-0.5" />
           <div className="space-y-1">
             <h4 className="font-bold text-blue-950 text-sm tracking-tight flex items-center gap-2">
-              HOD Endorsement &amp; Selection Policy ({unit?.kind === "Plant" ? "Plant Policy — Max 4 Entries" : "Function Policy — Max 2 Entries"})
+              {isAnnual
+                ? "Annual HOD Endorsement Policy (1 per Award · CFT Max 10 per Project)"
+                : `HOD Endorsement & Selection Policy (${unit?.kind === "Plant" ? "Plant Policy — Max 4 Entries" : "Function Policy — Max 2 Entries"})`}
             </h4>
             <p className="text-blue-900/80 leading-relaxed">
-              Each HOD reviews entries from their {unit?.kind === "Plant" ? "plant" : "department"} and forwards <strong>one employee per category</strong>, for a <strong>maximum of {maxCategories} categories</strong> that month.
+              {isAnnual
+                ? "Review annual nominations from your unit. Endorse 1 candidate per individual award (and 1 per Torch Bearer Value), plus eligible CFT project participants (max 10 participants per project across the company)."
+                : (
+                  <>
+                    Each HOD reviews entries from their {unit?.kind === "Plant" ? "plant" : "department"} and forwards <strong>one employee per category</strong>, for a <strong>maximum of {maxCategories} categories</strong> that month.
+                  </>
+                )}
             </p>
             <div className="pt-1 flex flex-wrap items-center gap-2 font-mono text-[11px]">
               <span className="rounded-md bg-blue-900/10 px-2 py-0.5 font-semibold text-blue-900 border border-blue-900/15">
@@ -484,23 +538,44 @@ export const HodView: React.FC<HodViewProps> = ({
         </div>
       )}
 
-      {CATEGORIES.map((cat) => {
-        const pool = mine.filter((n) => n.category === cat.id);
+      {activeCategories.flatMap((cat) => {
+        if (isAnnual && cat.id === "torchbearer") {
+          return TORCH_BEARER_VALUES.map((val) => ({
+            cat,
+            subLabel: val,
+            slotKey: `torchbearer::${val}`,
+            pool: mine.filter((n) => n.category === "torchbearer" && n.torchBearerValue === val),
+          }));
+        }
+        return [
+          {
+            cat,
+            subLabel: null as string | null,
+            slotKey: cat.id,
+            pool: mine.filter((n) => n.category === cat.id),
+          },
+        ];
+      }).map(({ cat, subLabel, slotKey, pool }) => {
         if (!pool.length) return null;
-        const chosen = picks[cat.id];
-        const blocked = !chosen && usedCats.length >= maxCategories;
+        const chosen = isAnnual && cat.teamAward ? null : picks[slotKey];
+        const blocked = !isAnnual && !chosen && usedCats.length >= maxCategories;
+        const groupKey = subLabel ? `${cat.id}-${subLabel}` : cat.id;
         return (
-          <div key={cat.id}>
-            <div className="mb-2 flex items-center gap-3">
+          <div key={groupKey}>
+            <div className="mb-2 flex items-center gap-3 flex-wrap">
               <h3 className="text-sm font-semibold tracking-tight">
-                {cat.name}
+                {cat.name}{subLabel ? ` — ${subLabel}` : ""}
               </h3>
               {chosen && <Pill tone="good">Endorsed</Pill>}
               {blocked && <Pill tone="warn">Category limit reached</Pill>}
             </div>
             <div className="grid gap-4 md:grid-cols-2">
               {pool.map((n) => {
-                const isPick = chosen === n.id;
+                const nomSlotKey = getNominationEndorseKey(n, isAnnual);
+                const isPick = picks[nomSlotKey] === n.id;
+                const projKey = (n.projectName || "").trim().toLowerCase();
+                const projEndorsedCount = projKey ? (cftEndorsedCountByProject[projKey] || 0) : 0;
+                const cftBlocked = isAnnual && cat.teamAward && !isPick && projEndorsedCount >= MAX_ANNUAL_CFT_PARTICIPANTS;
                 const isCitExpanded = !!expandedCitations[n.id];
                 const isImpExpanded = !!expandedImpacts[n.id];
                 return (
@@ -516,6 +591,16 @@ export const HodView: React.FC<HodViewProps> = ({
                           <span className="font-mono font-semibold text-slate-700 bg-slate-100 px-1.5 py-0.5 rounded">
                             {n.code}
                           </span>
+                          {n.projectName && (
+                            <span className="rounded bg-indigo-100 border border-indigo-200 px-2 py-0.5 text-[10px] font-bold text-indigo-900">
+                              Project: {n.projectName} ({projEndorsedCount}/{MAX_ANNUAL_CFT_PARTICIPANTS} endorsed)
+                            </span>
+                          )}
+                          {n.torchBearerValue && (
+                            <span className="rounded bg-amber-100 border border-amber-200 px-2 py-0.5 text-[10px] font-bold text-amber-900">
+                              Value: {n.torchBearerValue}
+                            </span>
+                          )}
                           {n.location && (
                             <span className="inline-flex items-center gap-1">
                               <MapPin size={11} className="text-slate-400" />
@@ -529,8 +614,18 @@ export const HodView: React.FC<HodViewProps> = ({
                           )}
                         </div>
                       </div>
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
                         {isPick && <Pill tone="good">Endorsed</Pill>}
+                        {getNominationAttachments(n).length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setProofNom(n)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1 text-xs font-bold text-sky-900 hover:bg-sky-100 transition cursor-pointer"
+                            title="View uploaded appreciation mail, screenshot, or PDF"
+                          >
+                            <Eye size={12} /> Proof{getNominationAttachments(n).length > 1 ? ` (${getNominationAttachments(n).length})` : ""}
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => setSelectedNomination(n)}
@@ -552,6 +647,38 @@ export const HodView: React.FC<HodViewProps> = ({
                         <span className="font-extrabold text-amber-950">
                           {n.mafsValue}
                         </span>
+                      </div>
+                    )}
+
+                    {/* CFT Team Members List (visible to HODs before endorsement) */}
+                    {n.category === "best_project_cft" && (
+                      <div className="rounded-xl border border-indigo-200/80 bg-indigo-50/40 p-3 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-indigo-950">
+                            <Users size={13} className="text-indigo-700 shrink-0" />
+                            Project Team Members ({getCftUniqueParticipants([n]).length})
+                          </span>
+                          {n.projectName && (
+                            <span className="text-[10px] font-bold text-indigo-800">{n.projectName}</span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {getCftUniqueParticipants([n]).map((m, idx) => (
+                            <span
+                              key={`${m.code || m.name}-${idx}`}
+                              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-semibold ${
+                                m.isExternal
+                                  ? "border-amber-200 bg-amber-50 text-amber-950"
+                                  : "border-indigo-200 bg-white text-blue-950"
+                              }`}
+                            >
+                              <span>{m.name}</span>
+                              <span className="font-mono text-[10px] text-slate-500">
+                                {m.code ? `(${m.code}${m.unit ? ` · ${unitById(m.unit)?.name || m.unit}` : ""})` : "(Non-DB)"}
+                              </span>
+                            </span>
+                          ))}
+                        </div>
                       </div>
                     )}
 
@@ -650,9 +777,9 @@ export const HodView: React.FC<HodViewProps> = ({
                         <Button
                           tone={isPick ? "danger" : "solid"}
                           onClick={() => toggle(n)}
-                          disabled={!open || (blocked && !isPick)}
+                          disabled={!open || (blocked && !isPick) || Boolean(cftBlocked)}
                         >
-                          {isPick ? "Withdraw endorsement" : "Endorse"}
+                          {isPick ? "Withdraw endorsement" : cftBlocked ? "CFT Limit (10/10)" : "Endorse"}
                         </Button>
                       )}
                     </div>
@@ -744,7 +871,7 @@ export const HodView: React.FC<HodViewProps> = ({
                 <div>
                   <h3 className="text-base font-bold text-blue-950">Full Nomination Citation Details</h3>
                   <p className="text-xs text-slate-500">
-                    Category: <strong className="text-blue-900">{CATEGORIES.find((c) => c.id === selectedNomination.category)?.name || selectedNomination.category}</strong>
+                    Category: <strong className="text-blue-900">{catById(selectedNomination.category)?.name || selectedNomination.category}</strong>
                   </p>
                 </div>
               </div>
@@ -765,7 +892,7 @@ export const HodView: React.FC<HodViewProps> = ({
                     Employee ID: <strong>{selectedNomination.code}</strong>
                   </p>
                 </div>
-                {picks[selectedNomination.category] === selectedNomination.id ? (
+                {picks[getNominationEndorseKey(selectedNomination, isAnnual)] === selectedNomination.id ? (
                   <Pill tone="good"><CheckCircle2 size={11} className="inline mr-1" /> Endorsed</Pill>
                 ) : (
                   <Pill tone="muted">Candidate Nominee</Pill>
@@ -801,6 +928,34 @@ export const HodView: React.FC<HodViewProps> = ({
                 <p className="text-sm font-bold text-amber-950">
                   {selectedNomination.mafsValue}
                 </p>
+              </div>
+            )}
+
+            {/* CFT Project Team Members inside Details Modal */}
+            {selectedNomination.category === "best_project_cft" && (
+              <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-4 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-extrabold text-indigo-950 uppercase tracking-wider">
+                    <Users size={15} className="text-indigo-700 shrink-0" />
+                    <span>CFT Project Team Members ({getCftUniqueParticipants([selectedNomination]).length})</span>
+                  </div>
+                  {selectedNomination.projectName && (
+                    <span className="text-xs font-bold text-indigo-900">{selectedNomination.projectName}</span>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {getCftUniqueParticipants([selectedNomination]).map((m, idx) => (
+                    <span
+                      key={`${m.code || m.name}-${idx}`}
+                      className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-xs font-semibold text-blue-950"
+                    >
+                      <span>{m.name}</span>
+                      <span className="font-mono text-[10px] text-slate-500">
+                        {m.code ? `(${m.code})` : "(Non-DB)"}
+                      </span>
+                    </span>
+                  ))}
+                </div>
               </div>
             )}
 
@@ -858,19 +1013,25 @@ export const HodView: React.FC<HodViewProps> = ({
 
               {!isReadOnly && (
                 <Button
-                  tone={picks[selectedNomination.category] === selectedNomination.id ? "danger" : "solid"}
+                  tone={picks[getNominationEndorseKey(selectedNomination, isAnnual)] === selectedNomination.id ? "danger" : "solid"}
                   onClick={() => {
                     toggle(selectedNomination);
                   }}
-                  disabled={!open || (!picks[selectedNomination.category] && usedCats.length >= maxCategories)}
+                  disabled={!open || (!isAnnual && !picks[getNominationEndorseKey(selectedNomination, isAnnual)] && usedCats.length >= maxCategories)}
                 >
-                  {picks[selectedNomination.category] === selectedNomination.id ? "Withdraw endorsement" : "Endorse this candidate"}
+                  {picks[getNominationEndorseKey(selectedNomination, isAnnual)] === selectedNomination.id ? "Withdraw endorsement" : "Endorse this candidate"}
                 </Button>
               )}
             </div>
           </div>
         </div>
       )}
+
+      <ProofPreviewModal
+        attachments={proofNom ? getNominationAttachments(proofNom) : undefined}
+        candidateName={proofNom?.name}
+        onClose={() => setProofNom(null)}
+      />
     </div>
   );
 };

@@ -1,14 +1,25 @@
 "use client";
 
 import React, { useState, useMemo } from "react";
-import { Lock, Clock, Calendar, Search, Filter, Scale, CheckCircle2, User, Award, FileText, Sparkles, Star, ChevronRight, Check, Eye, ExternalLink, X, MessageSquare } from "lucide-react";
-import { CATEGORIES, catById, unitById } from "../lib/constants";
-import { endorsedList, getCycleTimeline, getEffectiveEndDate, formatDatePretty, isPanelScoringOpen } from "../lib/helpers";
-import { AuthUser, Cycle, Nomination } from "../lib/types";
+import { Lock, Clock, Calendar, Search, Scale, User, Award, FileText, Sparkles, Star, Eye, ExternalLink, X, MessageSquare, Users, Image as ImageIcon } from "lucide-react";
+import { CATEGORIES, ANNUAL_CATEGORIES, catById, unitById } from "../lib/constants";
+import { endorsedList, getCycleTimeline, getEffectiveEndDate, formatDatePretty, isPanelScoringOpen, isAnnualCycle, formatCycleLabel, getCftScoreKey, getCftUniqueParticipants, getNominationAttachments } from "../lib/helpers";
+import { AuthUser, Cycle, Nomination, CftTeamMember } from "../lib/types";
 import Card from "../components/Card";
 import Label from "../components/Label";
 import Pill from "../components/Pill";
 import Empty from "../components/Empty";
+import ProofPreviewModal from "../components/ProofPreviewModal";
+
+interface EvalEntry {
+  entryKey: string;
+  scoreKey: string;
+  nom: Nomination;
+  isTeam: boolean;
+  projectName?: string;
+  teamMembers: Nomination[];
+  cftUniqueMembers: CftTeamMember[];
+}
 
 export interface JudgeViewProps {
   cycle: Cycle;
@@ -60,61 +71,123 @@ export const JudgeView: React.FC<JudgeViewProps> = ({
     name: currentUser?.name || "Panel Judge",
   };
 
-  // Ensure selected month is one of the valid months where the user is an appointed judge
+  const isAnnual = isAnnualCycle(cycle);
+  const activeCategories = isAnnual ? ANNUAL_CATEGORIES : CATEGORIES;
+
+  // Ensure selected month is one of the valid months where the user is an appointed judge (Monthly only)
   React.useEffect(() => {
-    if (monthOptions && monthOptions.length > 0 && !monthOptions.some((o) => o.value === month) && setMonth) {
+    if (!isAnnual && monthOptions && monthOptions.length > 0 && !monthOptions.some((o) => o.value === month) && setMonth) {
       setMonth(monthOptions[0].value);
     }
-  }, [month, monthOptions, setMonth]);
+  }, [isAnnual, month, monthOptions, setMonth]);
   const pool = endorsedList(cycle);
   const timeline = getCycleTimeline(cycle);
   const judgePhase = timeline.panelScoring;
   const effectiveEnd = getEffectiveEndDate(judgePhase);
   const open = !locked && isPanelScoringOpen(cycle);
 
+  // Build evaluation entries: in Annual mode, Best Project - CFT members sharing the same project are grouped into 1 team entry
+  const evalEntries: EvalEntry[] = useMemo(() => {
+    if (!isAnnual) {
+      return pool.map((n) => ({
+        entryKey: n.id,
+        scoreKey: n.id,
+        nom: n,
+        isTeam: false,
+        teamMembers: [n],
+        cftUniqueMembers: [],
+      }));
+    }
+
+    const out: EvalEntry[] = [];
+    const cftGroups = new Map<string, { displayName: string; members: Nomination[] }>();
+
+    pool.forEach((n) => {
+      if (n.category === "best_project_cft") {
+        const displayName = (n.projectName || "Unnamed Project").trim();
+        const key = displayName.toLowerCase();
+        if (!cftGroups.has(key)) {
+          cftGroups.set(key, { displayName, members: [] });
+        }
+        cftGroups.get(key)!.members.push(n);
+      } else {
+        out.push({
+          entryKey: n.id,
+          scoreKey: n.id,
+          nom: n,
+          isTeam: false,
+          teamMembers: [n],
+          cftUniqueMembers: [],
+        });
+      }
+    });
+
+    cftGroups.forEach(({ displayName, members }) => {
+      const scoreKey = getCftScoreKey(displayName);
+      out.push({
+        entryKey: scoreKey,
+        scoreKey,
+        nom: members[0],
+        isTeam: true,
+        projectName: displayName,
+        teamMembers: members,
+        cftUniqueMembers: getCftUniqueParticipants(members),
+      });
+    });
+
+    return out;
+  }, [isAnnual, pool]);
+
   // Selected candidate state
-  const [selectedNomId, setSelectedNomId] = useState<string>("");
+  const [selectedEntryKey, setSelectedEntryKey] = useState<string>("");
   const [searchQuery, setSearchQuery] = useState("");
   const [catFilter, setCatFilter] = useState("all");
   const [citationModalNom, setCitationModalNom] = useState<Nomination | null>(null);
+  const [proofNom, setProofNom] = useState<Nomination | null>(null);
 
-  // Filter pool candidates based on search & category filter
-  const filteredPool = useMemo(() => {
-    return pool.filter((n) => {
-      const matchSearch =
-        n.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        n.code.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        (unitById(n.unit)?.name || "").toLowerCase().includes(searchQuery.toLowerCase());
-      const matchCat = catFilter === "all" || n.category === catFilter;
-      return matchSearch && matchCat;
+  // Filter entries based on search & category filter
+  const filteredEntries = useMemo(() => {
+    const q = searchQuery.toLowerCase();
+    return evalEntries.filter((entry) => {
+      const matchCat = catFilter === "all" || entry.nom.category === catFilter;
+      if (!matchCat) return false;
+      if (!q) return true;
+      if (entry.projectName && entry.projectName.toLowerCase().includes(q)) return true;
+      return entry.teamMembers.some(
+        (m) =>
+          m.name.toLowerCase().includes(q) ||
+          m.code.toLowerCase().includes(q) ||
+          (unitById(m.unit)?.name || "").toLowerCase().includes(q)
+      );
     });
-  }, [pool, searchQuery, catFilter]);
+  }, [evalEntries, searchQuery, catFilter]);
 
-  // Set default selected candidate if none selected
-  const activeNom = useMemo(() => {
-    if (selectedNomId) {
-      const found = pool.find((n) => n.id === selectedNomId);
+  const activeEntry = useMemo(() => {
+    if (selectedEntryKey) {
+      const found = evalEntries.find((e) => e.entryKey === selectedEntryKey);
       if (found) return found;
     }
-    return filteredPool[0] || pool[0] || null;
-  }, [pool, filteredPool, selectedNomId]);
+    return filteredEntries[0] || evalEntries[0] || null;
+  }, [evalEntries, filteredEntries, selectedEntryKey]);
 
-  const activeScore = activeNom ? (cycle.scores[activeNom.id] || {})[effectiveJudgeId] : undefined;
+  const activeNom = activeEntry?.nom || null;
+  const activeScoreKey = activeEntry?.scoreKey || "";
+  const activeScore = activeScoreKey ? (cycle.scores[activeScoreKey] || {})[effectiveJudgeId] : undefined;
 
-  const setScore = (nomId: string, value: number | undefined) => {
+  const setScore = (scoreTargetKey: string, value: number | undefined) => {
     if (!open) return;
-    const forNom = { ...(cycle.scores[nomId] || {}) };
+    const forNom = { ...(cycle.scores[scoreTargetKey] || {}) };
     if (value === undefined || Number.isNaN(value)) {
       forNom[effectiveJudgeId] = -1; // Explicit withdrawal signal for score
     } else {
       forNom[effectiveJudgeId] = Math.max(0, Math.min(10, value));
     }
-    commit({ ...cycle, scores: { ...cycle.scores, [nomId]: forNom } });
+    commit({ ...cycle, scores: { ...cycle.scores, [scoreTargetKey]: forNom } });
   };
 
   const scoredCount = useMemo(() => {
-    return pool.filter((n) => (cycle.scores[n.id] || {})[effectiveJudgeId] !== undefined).length;
-  }, [pool, cycle.scores, effectiveJudgeId]);
+    return evalEntries.filter((e) => (cycle.scores[e.scoreKey] || {})[effectiveJudgeId] !== undefined).length;
+  }, [evalEntries, cycle.scores, effectiveJudgeId]);
 
   return (
     <div className="space-y-6">
@@ -135,7 +208,12 @@ export const JudgeView: React.FC<JudgeViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
-            {monthOptions && monthOptions.length > 0 && setMonth && (
+            {isAnnual ? (
+              <div className="flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-950 shadow-xs">
+                <Calendar size={14} className="text-amber-700 shrink-0" />
+                <span>{formatCycleLabel(cycle.month)}</span>
+              </div>
+            ) : monthOptions && monthOptions.length > 0 && setMonth ? (
               <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-1.5 shadow-xs">
                 <Calendar size={14} className="text-slate-400 shrink-0" />
                 <select
@@ -150,12 +228,12 @@ export const JudgeView: React.FC<JudgeViewProps> = ({
                   ))}
                 </select>
               </div>
-            )}
+            ) : null}
 
             <div className="rounded-xl border border-blue-900/10 bg-slate-50 px-4 py-2 text-right">
               <span className="block text-[10px] font-bold uppercase text-slate-400">Scoring Progress</span>
               <strong className="text-base font-black text-blue-950">
-                {scoredCount} <span className="text-xs font-normal text-slate-400">/ {pool.length} Scored</span>
+                {scoredCount} <span className="text-xs font-normal text-slate-400">/ {evalEntries.length} Scored</span>
               </strong>
             </div>
 
@@ -275,7 +353,7 @@ export const JudgeView: React.FC<JudgeViewProps> = ({
         </div>
       )}
 
-      {pool.length === 0 ? (
+      {evalEntries.length === 0 ? (
         <Empty
           title="No endorsed nominees yet"
           hint="Candidates will appear here once HODs complete department endorsements."
@@ -289,10 +367,10 @@ export const JudgeView: React.FC<JudgeViewProps> = ({
               <div className="flex items-center justify-between">
                 <div>
                   <h3 className="text-sm font-bold text-blue-950">Pending Review</h3>
-                  <p className="text-[11px] text-slate-400">{pool.length} nominations endorsed</p>
+                  <p className="text-[11px] text-slate-400">{evalEntries.length} {isAnnual ? "entries / teams" : "nominations"} endorsed</p>
                 </div>
                 <span className="rounded-full bg-sky-50 border border-sky-200 px-2.5 py-0.5 text-[10px] font-bold text-sky-900">
-                  {scoredCount}/{pool.length} Done
+                  {scoredCount}/{evalEntries.length} Done
                 </span>
               </div>
 
@@ -302,7 +380,7 @@ export const JudgeView: React.FC<JudgeViewProps> = ({
                   <Search size={14} className="absolute left-3 top-2.5 text-slate-400" />
                   <input
                     type="text"
-                    placeholder="Search candidate name or code..."
+                    placeholder="Search candidate, project or code..."
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     className="w-full rounded-xl border border-slate-200 bg-slate-50/50 pl-8 pr-3 py-1.5 text-xs text-blue-950 outline-none focus:border-blue-700"
@@ -315,7 +393,7 @@ export const JudgeView: React.FC<JudgeViewProps> = ({
                   className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 outline-none focus:border-blue-700"
                 >
                   <option value="all">All Award Categories</option>
-                  {CATEGORIES.map((c) => (
+                  {activeCategories.map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.name}
                     </option>
@@ -325,19 +403,21 @@ export const JudgeView: React.FC<JudgeViewProps> = ({
 
               {/* Candidate Cards List */}
               <div className="space-y-2.5 max-h-[620px] overflow-y-auto pr-1">
-                {filteredPool.length === 0 ? (
+                {filteredEntries.length === 0 ? (
                   <p className="py-6 text-center text-xs text-slate-400">No candidates match your search.</p>
                 ) : (
-                  filteredPool.map((n) => {
-                    const isSelected = activeNom?.id === n.id;
-                    const score = (cycle.scores[n.id] || {})[effectiveJudgeId];
+                  filteredEntries.map((entry) => {
+                    const n = entry.nom;
+                    const isSelected = activeEntry?.entryKey === entry.entryKey;
+                    const score = (cycle.scores[entry.scoreKey] || {})[effectiveJudgeId];
                     const cat = catById(n.category);
                     const unit = unitById(n.unit);
+                    const hasAnyProof = entry.teamMembers.some((m) => getNominationAttachments(m).length > 0);
 
                     return (
                       <div
-                        key={n.id}
-                        onClick={() => setSelectedNomId(n.id)}
+                        key={entry.entryKey}
+                        onClick={() => setSelectedEntryKey(entry.entryKey)}
                         className={`rounded-2xl border p-3.5 cursor-pointer transition duration-150 space-y-2.5 ${isSelected
                           ? "border-sky-500 bg-sky-50/80 ring-2 ring-sky-400/40 shadow-xs"
                           : "border-slate-200/80 bg-white hover:border-slate-300 hover:bg-slate-50/50"
@@ -345,13 +425,17 @@ export const JudgeView: React.FC<JudgeViewProps> = ({
                       >
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-2.5 min-w-0">
-                            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#0A2540] text-white font-bold text-xs">
-                              {n.name.charAt(0)}
+                            <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-white font-bold text-xs ${entry.isTeam ? "bg-indigo-800" : "bg-[#0A2540]"}`}>
+                              {entry.isTeam ? <Users size={16} /> : n.name.charAt(0)}
                             </div>
                             <div className="min-w-0">
-                              <h4 className="text-xs font-bold text-blue-950 truncate">{n.name}</h4>
+                              <h4 className="text-xs font-bold text-blue-950 truncate">
+                                {entry.isTeam ? entry.projectName : n.name}
+                              </h4>
                               <p className="text-[10px] text-slate-500 truncate">
-                                {unit?.name || n.unit} · {n.code}
+                                {entry.isTeam
+                                  ? `CFT Team · ${entry.cftUniqueMembers.length} Member(s)`
+                                  : `${unit?.name || n.unit} · ${n.code}`}
                               </p>
                             </div>
                           </div>
@@ -371,15 +455,14 @@ export const JudgeView: React.FC<JudgeViewProps> = ({
                             <span className="rounded bg-sky-100/70 border border-sky-200 px-2 py-0.5 text-[9px] font-bold text-sky-900 uppercase">
                               {cat?.name || n.category}
                             </span>
-                            {n.mafsValue && (
-                              <span className="rounded bg-amber-50 border border-amber-200 px-2 py-0.5 text-[9px] font-bold text-amber-900 truncate max-w-[110px]" title={n.mafsValue}>
-                                {n.mafsValue}
+                            {n.torchBearerValue && (
+                              <span className="rounded bg-amber-100 border border-amber-200 px-2 py-0.5 text-[9px] font-bold text-amber-900">
+                                {n.torchBearerValue}
                               </span>
                             )}
-                            {n.hodComment && (
-                              <span className="inline-flex items-center gap-0.5 rounded bg-sky-50 border border-sky-200/80 px-1.5 py-0.5 text-[9px] font-bold text-sky-900" title={`HOD Feedback: ${n.hodComment}`}>
-                                <MessageSquare size={9} className="text-sky-700" />
-                                <span>HOD Note</span>
+                            {hasAnyProof && (
+                              <span className="inline-flex items-center gap-0.5 rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[9px] font-bold text-emerald-800">
+                                <ImageIcon size={9} /> Proof
                               </span>
                             )}
                           </div>
@@ -387,7 +470,7 @@ export const JudgeView: React.FC<JudgeViewProps> = ({
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              setSelectedNomId(n.id);
+                              setSelectedEntryKey(entry.entryKey);
                               setCitationModalNom(n);
                             }}
                             className="inline-flex items-center gap-1 rounded-md bg-blue-900/5 hover:bg-blue-900 hover:text-white text-[10px] font-bold text-blue-950 px-2 py-0.5 transition cursor-pointer border border-blue-900/10 shrink-0 shadow-2xs"
@@ -404,31 +487,41 @@ export const JudgeView: React.FC<JudgeViewProps> = ({
             </Card>
           </div>
 
-          {/* Right Column: Detailed Candidate Dossier & Panel Rating out of 10 */}
+          {/* Right Column: Detailed Candidate / CFT Team Dossier & Panel Rating out of 10 */}
           <div className="lg:col-span-8">
-            {activeNom ? (
+            {activeEntry && activeNom ? (
               <Card className="p-6 border border-blue-900/10 shadow-xs bg-white space-y-6">
                 {/* Header Profile Section */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-5">
                   <div className="flex items-start gap-4">
-                    <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-[#0A2540] text-white font-black text-xl uppercase shadow-md">
-                      {activeNom.name.charAt(0)}
+                    <div className={`flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl text-white font-black text-xl uppercase shadow-md ${activeEntry.isTeam ? "bg-indigo-800" : "bg-[#0A2540]"}`}>
+                      {activeEntry.isTeam ? <Users size={24} /> : activeNom.name.charAt(0)}
                     </div>
                     <div className="space-y-1">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <h2 className="text-xl font-black text-blue-950">{activeNom.name}</h2>
+                        <h2 className="text-xl font-black text-blue-950">
+                          {activeEntry.isTeam ? activeEntry.projectName : activeNom.name}
+                        </h2>
                         <span className="rounded-full bg-sky-100 border border-sky-200 px-2.5 py-0.5 text-[10px] font-bold text-sky-900 uppercase">
                           {catById(activeNom.category)?.name || activeNom.category}
                         </span>
+                        {activeNom.torchBearerValue && (
+                          <span className="rounded-full bg-amber-100 border border-amber-300 px-2.5 py-0.5 text-[10px] font-bold text-amber-900">
+                            Value: {activeNom.torchBearerValue}
+                          </span>
+                        )}
                       </div>
                       <p className="text-xs text-slate-500 font-medium">
-                        {unitById(activeNom.unit)?.name || activeNom.unit} · Code: <strong className="font-mono text-slate-700">{activeNom.code}</strong>
-                        {activeNom.gender ? ` (${activeNom.gender})` : ""}
+                        {activeEntry.isTeam
+                          ? `Cross Functional Team · ${activeEntry.cftUniqueMembers.length} Participant(s)`
+                          : (
+                            <>
+                              {unitById(activeNom.unit)?.name || activeNom.unit} · Code: <strong className="font-mono text-slate-700">{activeNom.code}</strong>
+                              {activeNom.gender ? ` (${activeNom.gender})` : ""}
+                            </>
+                          )}
                       </p>
-                      <p className="text-[11px] text-slate-400">
-                        Endorsed Nomination · Submitted {new Date(activeNom.submittedAt).toLocaleDateString("en-IN", { month: "short", day: "numeric", year: "numeric" })}
-                      </p>
-                      <div className="pt-1">
+                      <div className="pt-1 flex flex-wrap items-center gap-2">
                         <button
                           type="button"
                           onClick={() => setCitationModalNom(activeNom)}
@@ -436,6 +529,18 @@ export const JudgeView: React.FC<JudgeViewProps> = ({
                         >
                           <Eye size={13} /> View Full Citation &amp; Evidence
                         </button>
+                        {!activeEntry.isTeam && getNominationAttachments(activeNom).length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setProofNom(activeNom)}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-900 hover:bg-emerald-100 transition shadow-2xs cursor-pointer"
+                          >
+                            <ImageIcon size={13} />
+                            <span>
+                              View Proof{getNominationAttachments(activeNom).length > 1 ? ` (${getNominationAttachments(activeNom).length})` : ""}
+                            </span>
+                          </button>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -455,7 +560,77 @@ export const JudgeView: React.FC<JudgeViewProps> = ({
                   </div>
                 </div>
 
-                {/* Candidate Nomination Statement Cards */}
+                {/* Candidate / Team Nomination Statement Cards */}
+                {activeEntry.isTeam ? (
+                  <div className="space-y-4">
+                    <div className="rounded-2xl border border-indigo-200 bg-indigo-50/50 p-4 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-extrabold uppercase tracking-wider text-indigo-950 flex items-center gap-1.5">
+                          <Users size={15} className="text-indigo-700" />
+                          CFT Project Team Members ({activeEntry.cftUniqueMembers.length})
+                        </span>
+                        <span className="text-[11px] font-semibold text-indigo-800">
+                          Scored as One Team
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {activeEntry.cftUniqueMembers.map((m, idx) => (
+                          <span
+                            key={`${m.code || m.name}-${idx}`}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-white px-3 py-1.5 text-xs font-bold text-blue-950 shadow-2xs"
+                          >
+                            <span>{m.name}</span>
+                            <span className="text-[10px] font-mono text-slate-500">
+                              {m.code
+                                ? `(${m.code}${m.unit ? ` · ${unitById(m.unit)?.name || m.unit}` : ""})`
+                                : "(Non-DB)"}
+                            </span>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+
+                    {activeEntry.teamMembers.map((member) => (
+                      <div key={member.id} className="rounded-2xl border border-slate-200 bg-slate-50/50 p-4 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-2">
+                          <div>
+                            <h4 className="text-xs font-extrabold text-blue-950">
+                              {member.name} <span className="font-mono text-slate-500">({member.code})</span>
+                            </h4>
+                            <p className="text-[11px] text-slate-500">{unitById(member.unit)?.name || member.unit}</p>
+                          </div>
+                          {getNominationAttachments(member).length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setProofNom(member)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-900 hover:bg-emerald-100 cursor-pointer"
+                            >
+                              <ImageIcon size={12} />
+                              <span>
+                                View Proof{getNominationAttachments(member).length > 1 ? ` (${getNominationAttachments(member).length})` : ""}
+                              </span>
+                            </button>
+                          )}
+                        </div>
+                        <div className="text-xs text-blue-950/90 whitespace-pre-wrap bg-white p-3 rounded-xl border border-slate-200/60">
+                          <strong className="block text-[10px] uppercase text-slate-400 mb-1">Projects / Contribution</strong>
+                          {member.citation}
+                        </div>
+                        {member.businessImpact && (
+                          <div className="text-xs text-emerald-950 whitespace-pre-wrap bg-emerald-50/40 p-3 rounded-xl border border-emerald-200/60">
+                            <strong className="block text-[10px] uppercase text-emerald-700 mb-1">Business Impact</strong>
+                            {member.businessImpact}
+                          </div>
+                        )}
+                        {member.hodComment && (
+                          <div className="text-xs text-sky-950 bg-sky-50 p-2.5 rounded-xl border border-sky-200/70">
+                            <strong>HOD Note:</strong> &ldquo;{member.hodComment}&rdquo;
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
                 <div className="space-y-4">
                   {activeNom.mafsValue && (
                     <div className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200/80 flex items-center gap-2">
@@ -528,6 +703,7 @@ export const JudgeView: React.FC<JudgeViewProps> = ({
                     </div>
                   )}
                 </div>
+                )}
 
                 {/* 3. Panel Rating Out of 10 Controls */}
                 <div className="rounded-2xl border border-blue-900/15 bg-blue-950/[0.02] p-6 space-y-4">
@@ -535,7 +711,7 @@ export const JudgeView: React.FC<JudgeViewProps> = ({
                     <div className="flex items-center gap-2">
                       <Star size={18} className="text-amber-500 fill-amber-400" />
                       <h3 className="text-sm font-extrabold text-blue-950">
-                        Panel Judge Score Rating (Rate Out of 10)
+                        {activeEntry.isTeam ? "Team Project Score Rating (Rate Out of 10)" : "Panel Judge Score Rating (Rate Out of 10)"}
                       </h3>
                     </div>
                     <div className="flex items-center gap-3">
@@ -567,7 +743,7 @@ export const JudgeView: React.FC<JudgeViewProps> = ({
                           key={num}
                           type="button"
                           disabled={!open}
-                          onClick={() => setScore(activeNom.id, num)}
+                          onClick={() => setScore(activeScoreKey, num)}
                           className={`h-11 rounded-xl text-sm font-extrabold transition-all duration-150 active:scale-95 shadow-2xs ${isSelected
                             ? "bg-[#0A2540] text-white ring-2 ring-sky-400 shadow-md scale-105"
                             : "bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 hover:border-slate-300 disabled:opacity-50"
@@ -593,7 +769,7 @@ export const JudgeView: React.FC<JudgeViewProps> = ({
                         value={activeScore ?? ""}
                         onChange={(e) => {
                           const val = e.target.value === "" ? undefined : parseFloat(e.target.value);
-                          setScore(activeNom.id, val);
+                          setScore(activeScoreKey, val);
                         }}
                         className="w-24 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-center font-bold text-xs text-blue-950 outline-none focus:border-blue-700 shadow-2xs"
                       />
@@ -603,7 +779,7 @@ export const JudgeView: React.FC<JudgeViewProps> = ({
                       <button
                         type="button"
                         disabled={!open}
-                        onClick={() => setScore(activeNom.id, undefined)}
+                        onClick={() => setScore(activeScoreKey, undefined)}
                         className="text-xs font-semibold text-red-600 hover:underline"
                       >
                         Clear Score
@@ -748,34 +924,65 @@ export const JudgeView: React.FC<JudgeViewProps> = ({
               </div>
             )}
 
+            {/* Uploaded Proof Attachments (Up to 4 images or 1 PDF) */}
+            {getNominationAttachments(citationModalNom).length > 0 && (
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 text-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  <ImageIcon size={15} className="text-emerald-700 shrink-0" />
+                  <span className="font-bold text-emerald-950 truncate">
+                    {getNominationAttachments(citationModalNom).length === 1
+                      ? getNominationAttachments(citationModalNom)[0].fileName
+                      : `${getNominationAttachments(citationModalNom).length} Proof Attachments`}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setProofNom(citationModalNom)}
+                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-800 cursor-pointer shrink-0"
+                >
+                  <Eye size={12} /> View Proof
+                </button>
+              </div>
+            )}
+
             {/* Score Candidate Directly from Modal */}
             <div className="rounded-xl border border-blue-900/15 bg-blue-950/[0.03] p-4 space-y-3">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-1.5">
                   <Star size={15} className="text-amber-500 fill-amber-400" />
                   <span className="text-xs font-extrabold text-blue-950">
-                    Rate This Candidate (Out of 10)
+                    Rate This {citationModalNom.category === "best_project_cft" && isAnnual ? "Team Project" : "Candidate"} (Out of 10)
                   </span>
                 </div>
                 <span className="text-xs font-bold text-blue-950">
                   Current Score:{" "}
                   <strong className="text-sm text-blue-900">
-                    {(cycle.scores[citationModalNom.id] || {})[effectiveJudgeId] !== undefined
-                      ? (cycle.scores[citationModalNom.id] || {})[effectiveJudgeId]
-                      : "Not Scored"}
+                    {(() => {
+                      const targetKey =
+                        isAnnual && citationModalNom.category === "best_project_cft"
+                          ? getCftScoreKey(citationModalNom.projectName || "Unnamed Project")
+                          : citationModalNom.id;
+                      return (cycle.scores[targetKey] || {})[effectiveJudgeId] !== undefined
+                        ? (cycle.scores[targetKey] || {})[effectiveJudgeId]
+                        : "Not Scored";
+                    })()}
                   </strong>
                 </span>
               </div>
               <div className="grid grid-cols-5 sm:grid-cols-10 gap-1.5">
                 {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((num) => {
-                  const curr = (cycle.scores[citationModalNom.id] || {})[effectiveJudgeId];
+                  const targetKey =
+                    isAnnual && citationModalNom.category === "best_project_cft"
+                      ? getCftScoreKey(citationModalNom.projectName || "Unnamed Project")
+                      : citationModalNom.id;
+                  const curr = (cycle.scores[targetKey] || {})[effectiveJudgeId];
                   const isSel = curr === num;
                   return (
                     <button
                       key={num}
                       type="button"
                       disabled={!open}
-                      onClick={() => setScore(citationModalNom.id, num)}
+                      onClick={() => setScore(targetKey, num)}
                       className={`h-9 rounded-lg text-xs font-extrabold transition active:scale-95 cursor-pointer ${
                         isSel
                           ? "bg-[#0A2540] text-white ring-2 ring-sky-400 shadow-sm"
@@ -805,6 +1012,11 @@ export const JudgeView: React.FC<JudgeViewProps> = ({
           </div>
         </div>
       )}
+      <ProofPreviewModal
+        attachments={proofNom ? getNominationAttachments(proofNom) : undefined}
+        candidateName={proofNom?.name}
+        onClose={() => setProofNom(null)}
+      />
     </div>
   );
 };

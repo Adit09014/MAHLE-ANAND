@@ -22,7 +22,7 @@ import {
   HeartHandshake,
 } from "lucide-react";
 import { catById, unitById } from "../lib/constants";
-import { results, getTopWinners } from "../lib/helpers";
+import { results, getTopWinners, isAnnualCycle, formatCycleLabel, getCftUniqueParticipants } from "../lib/helpers";
 import { Cycle, Nomination, EmployeeRecord } from "../lib/types";
 import Card from "../components/Card";
 import Label from "../components/Label";
@@ -68,16 +68,15 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
   currentUser,
   onNavigateToHr,
 }) => {
+  const isAnnual = isAnnualCycle(cycle);
   const isDeclared = cycle.stage === "announced";
   const res = useMemo(() => results(cycle), [cycle]);
 
-  const monthLabel = new Date(`${cycle.month}-01T00:00:00`).toLocaleDateString(
-    "en-IN",
-    { month: "long", year: "numeric" }
-  );
+  const monthLabel = formatCycleLabel(cycle.month);
 
   // Next cycle month calculation (e.g. 2026-09 -> October 2026)
   const nextMonthLabel = useMemo(() => {
+    if (isAnnual) return "the next annual cycle";
     try {
       const parts = cycle.month.split("-");
       const y = parseInt(parts[0], 10);
@@ -87,7 +86,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
     } catch {
       return "next month";
     }
-  }, [cycle.month]);
+  }, [cycle.month, isAnnual]);
 
   // Employee data from SSMS to resolve Work_Email
   const [employees, setEmployees] = useState<EmployeeRecord[]>([]);
@@ -668,13 +667,13 @@ Human Resources & Recognition Committee`,
             <div>
               <Label>Rewards &amp; Recognition Results</Label>
               <h2 className="text-lg font-bold tracking-tight text-blue-950">
-                Official Monthly Winners — {monthLabel}
+                {isAnnual ? `Official Annual Winners — ${monthLabel}` : `Official Monthly Winners — ${monthLabel}`}
               </h2>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
-            {monthOptions && setMonth && (
+            {!isAnnual && monthOptions && setMonth && (
               <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-1.5 shadow-xs">
                 <Calendar size={14} className="text-slate-400 shrink-0" />
                 <select
@@ -835,7 +834,7 @@ Human Resources & Recognition Committee`,
                               <div>
                                 <div className="flex items-center gap-2 flex-wrap">
                                   <p className="text-lg font-extrabold text-blue-950">
-                                    {winner.nom.name}
+                                    {winner.projectName ? winner.projectName : winner.nom.name}
                                   </p>
                                   {isTie && (
                                     <span className="text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded">
@@ -843,15 +842,27 @@ Human Resources & Recognition Committee`,
                                     </span>
                                   )}
                                 </div>
-                                <p className="text-xs font-medium text-blue-900/60">
-                                  Code: <span className="font-mono">{winner.nom.code}</span> ·{" "}
-                                  {unitById(winner.nom.unit)?.name || winner.nom.unit}
-                                  {winnerEmp?.email && (
-                                    <span className="ml-2 font-normal text-sky-700">
-                                      · {winnerEmp.email}
-                                    </span>
-                                  )}
-                                </p>
+                                {winner.projectName && winner.teamMembers ? (
+                                  (() => {
+                                    const uniq = winner.cftUniqueMembers || getCftUniqueParticipants(winner.teamMembers);
+                                    return (
+                                      <p className="text-xs font-medium text-blue-900/75 mt-1">
+                                        Team ({uniq.length}):{" "}
+                                        {uniq.map((m) => `${m.name} (${m.code || "Non-DB"})`).join(", ")}
+                                      </p>
+                                    );
+                                  })()
+                                ) : (
+                                  <p className="text-xs font-medium text-blue-900/60">
+                                    Code: <span className="font-mono">{winner.nom.code}</span> ·{" "}
+                                    {unitById(winner.nom.unit)?.name || winner.nom.unit}
+                                    {winnerEmp?.email && (
+                                      <span className="ml-2 font-normal text-sky-700">
+                                        · {winnerEmp.email}
+                                      </span>
+                                    )}
+                                  </p>
+                                )}
                               </div>
                               <div className="flex flex-col items-end gap-1.5">
                                 <span className="inline-flex items-center gap-1 rounded bg-emerald-100 px-2.5 py-1 text-xs font-bold text-emerald-800">

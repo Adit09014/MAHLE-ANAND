@@ -43,6 +43,10 @@ import {
   getEffectiveEndDate,
   addDaysToDateStr,
   formatDatePretty,
+  isAnnualCycle,
+  formatCycleLabel,
+  getCftScoreKey,
+  getCftUniqueParticipants,
 } from "../lib/helpers";
 import { saveBranding, savePoints } from "../lib/storage";
 import { Cycle, Nomination, PointsState, Branding, CycleTimeline, PhaseTimeline } from "../lib/types";
@@ -96,6 +100,11 @@ export interface HrViewProps {
   month?: string;
   setMonth?: (m: string) => void;
   monthOptions?: { value: string; label: string }[];
+  annualYear?: string;
+  activeAnnualYear?: string;
+  annualYearOptions?: string[];
+  onSelectAnnualYear?: (year: string) => void;
+  onEnableAnnualYearEverywhere?: (year: string) => Promise<void>;
   onNavigateToEmployees?: () => void;
   onNavigateToApplied?: () => void;
   onNavigateToHistory?: () => void;
@@ -113,6 +122,11 @@ export const HrView: React.FC<HrViewProps> = ({
   month,
   setMonth,
   monthOptions,
+  annualYear = "2026",
+  activeAnnualYear = "2026",
+  annualYearOptions = ["2026", "2027", "2028"],
+  onSelectAnnualYear,
+  onEnableAnnualYearEverywhere,
   onNavigateToEmployees,
   onNavigateToApplied,
   onNavigateToHistory,
@@ -120,6 +134,8 @@ export const HrView: React.FC<HrViewProps> = ({
 }) => {
   const [logoDraft, setLogoDraft] = useState(brand.logoUrl || "");
   const [logoSaved, setLogoSaved] = useState(false);
+  const [enablingAnnualYear, setEnablingAnnualYear] = useState(false);
+  const isAnnual = isAnnualCycle(cycle);
 
   // Employee data for HOD & Judge resolution
   const [allEmployees, setAllEmployees] = useState<EmployeeRecord[]>([]);
@@ -305,8 +321,8 @@ export const HrView: React.FC<HrViewProps> = ({
         setStageAuthAction(null);
 
         if (action.type === "change_stage") {
-          // When reverting FROM announced to any other stage, clear LSIP points for this cycle month
-          if (cycle.stage === "announced" && action.targetStage !== "announced") {
+          // When reverting FROM announced to any other stage, clear LSIP points for this cycle month (Monthly only)
+          if (!isAnnual && cycle.stage === "announced" && action.targetStage !== "announced") {
             const cleanedPoints = { ...points };
             Object.keys(cleanedPoints).forEach((empCode) => {
               const rec = cleanedPoints[empCode];
@@ -365,6 +381,7 @@ export const HrView: React.FC<HrViewProps> = ({
         "Location",
         "Target HOD",
         "Award Category",
+        "Sub-Value / CFT Project",
         "MAFS Value",
         "HOD Endorsement Status",
         "Projects / Key Contribution",
@@ -374,9 +391,14 @@ export const HrView: React.FC<HrViewProps> = ({
     ];
 
     (cycle?.nominations || []).forEach((n) => {
-      const isEndorsed = cycle.endorsed[n.unit]?.[n.category] === n.id ? "HOD Endorsed" : "Submitted / Pending";
+      const isEndorsed = Object.values(cycle.endorsed?.[n.unit] || {}).includes(n.id)
+        ? "HOD Endorsed"
+        : "Submitted / Pending";
       const unitName = unitById(n.unit)?.name || n.unit;
       const catName = catById(n.category)?.name || n.category;
+      const subOrProject = n.projectName
+        ? `Project: ${n.projectName}`
+        : n.torchBearerValue || "";
 
       rows.push([
         cycle.month,
@@ -387,6 +409,7 @@ export const HrView: React.FC<HrViewProps> = ({
         n.location || "",
         n.targetHod || "",
         catName,
+        subOrProject,
         n.mafsValue || "",
         isEndorsed,
         (n.citation || "").replace(/"/g, '""'),
@@ -497,45 +520,47 @@ export const HrView: React.FC<HrViewProps> = ({
   };
 
   const announce = async () => {
-    const allScored = res
-      .flatMap((r) => r.ranked)
-      .filter((w) => w && w.nom && w.avg !== null && w.count > 0);
-    const next = { ...points };
-    allScored.forEach((w) => {
-      const k = w.nom.code;
-      const scoreVal = Math.round(w.avg! * 10) / 10;
-      const isWinner = res.some((r) => {
-        const catWinners = r.winners || getTopWinners(r.ranked);
-        return catWinners.some((cw) => cw.nom.id === w.nom.id);
-      });
-
-      next[k] = next[k] || {
-        name: w.nom.name,
-        unit: w.nom.unit,
-        points: 0,
-        wins: [],
-      };
-      const existingWin = next[k].wins.find(
-        (win) => win.month === cycle.month && win.category === w.nom.category
-      );
-      if (existingWin) {
-        existingWin.score = scoreVal;
-        existingWin.isWinner = isWinner;
-      } else {
-        next[k].points = Math.round((next[k].points + scoreVal) * 10) / 10;
-        next[k].wins.push({
-          month: cycle.month,
-          category: w.nom.category,
-          score: scoreVal,
-          isWinner,
+    if (!isAnnual) {
+      const allScored = res
+        .flatMap((r) => r.ranked)
+        .filter((w) => w && w.nom && w.avg !== null && w.count > 0);
+      const next = { ...points };
+      allScored.forEach((w) => {
+        const k = w.nom.code;
+        const scoreVal = Math.round(w.avg! * 10) / 10;
+        const isWinner = res.some((r) => {
+          const catWinners = r.winners || getTopWinners(r.ranked);
+          return catWinners.some((cw) => cw.nom.id === w.nom.id);
         });
+
+        next[k] = next[k] || {
+          name: w.nom.name,
+          unit: w.nom.unit,
+          points: 0,
+          wins: [],
+        };
+        const existingWin = next[k].wins.find(
+          (win) => win.month === cycle.month && win.category === w.nom.category
+        );
+        if (existingWin) {
+          existingWin.score = scoreVal;
+          existingWin.isWinner = isWinner;
+        } else {
+          next[k].points = Math.round((next[k].points + scoreVal) * 10) / 10;
+          next[k].wins.push({
+            month: cycle.month,
+            category: w.nom.category,
+            score: scoreVal,
+            isWinner,
+          });
+        }
+      });
+      setPoints(next);
+      try {
+        await savePoints(next);
+      } catch (e) {
+        /* ignore */
       }
-    });
-    setPoints(next);
-    try {
-      await savePoints(next);
-    } catch (e) {
-      /* ignore */
     }
     commit({
       ...cycle,
@@ -621,19 +646,29 @@ export const HrView: React.FC<HrViewProps> = ({
       const winnerNomIds = new Set(catWinners.map((w) => w.nom.id));
       const hasTie = catWinners.length > 1;
 
-      r.ranked.forEach((x, i) => {
-        const s = cycle.scores[x.nom.id] || {};
+      r.ranked.forEach((x) => {
+        const scoreTargetKey = x.projectName ? getCftScoreKey(x.projectName) : x.nom.id;
+        const s = cycle.scores[scoreTargetKey] || cycle.scores[x.nom.id] || {};
         const isWinner = winnerNomIds.has(x.nom.id);
         const resultLabel = isWinner
           ? (hasTie ? "Winner (Tie)" : "Winner")
           : "";
+        const uniqueCft = x.projectName
+          ? (x.cftUniqueMembers || getCftUniqueParticipants(x.teamMembers || [x.nom]))
+          : [];
+        const displayName = x.projectName
+          ? `${x.projectName} (${uniqueCft.map((m) => m.name).join(", ")})`
+          : x.nom.name;
+        const displayCode = x.projectName
+          ? uniqueCft.map((m) => m.code || "Non-DB").join(", ")
+          : x.nom.code;
 
         rows.push([
           cycle.month,
           r.category.name,
           r.slotLabel || x.nom.gender || "",
-          x.nom.name,
-          x.nom.code,
+          displayName,
+          displayCode,
           unitById(x.nom.unit)?.name || x.nom.unit,
           String(s.j1 ?? ""),
           String(s.j2 ?? ""),
@@ -770,7 +805,71 @@ export const HrView: React.FC<HrViewProps> = ({
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-blue-900/10 pb-4">
           <div className="space-y-2">
-            {month && setMonth && monthOptions && (
+            {isAnnual ? (
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span className="text-xs font-extrabold uppercase tracking-wider text-blue-950 flex items-center gap-1.5">
+                  <Calendar size={14} className="text-amber-600" />
+                  Annual Cycle Year:
+                </span>
+                {onSelectAnnualYear ? (
+                  <select
+                    value={annualYear}
+                    onChange={(e) => onSelectAnnualYear(e.target.value)}
+                    className="rounded-xl border border-amber-300 bg-amber-50/80 px-3 py-1.5 text-xs font-bold text-amber-950 shadow-xs outline-none focus:border-amber-600 cursor-pointer transition"
+                  >
+                    {annualYearOptions.map((yr) => (
+                      <option key={yr} value={yr}>
+                        Annual {yr} {yr === activeAnnualYear ? "(Live Everywhere)" : ""}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <span className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-950">
+                    {formatCycleLabel(cycle.month)} (Once a Year)
+                  </span>
+                )}
+
+                {annualYear === activeAnnualYear ? (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 border border-emerald-300 px-2.5 py-1 text-[11px] font-bold text-emerald-900">
+                    <CheckCircle2 size={12} className="text-emerald-700" /> Active Everywhere ({activeAnnualYear})
+                  </span>
+                ) : (
+                  onEnableAnnualYearEverywhere && (
+                    <button
+                      type="button"
+                      disabled={enablingAnnualYear}
+                      onClick={async () => {
+                        setEnablingAnnualYear(true);
+                        try {
+                          await onEnableAnnualYearEverywhere(annualYear);
+                          setStageSuccessMsg(`Annual ${annualYear} is now enabled everywhere for all users!`);
+                          setTimeout(() => setStageSuccessMsg(null), 6000);
+                        } catch (e: unknown) {
+                          alert(e instanceof Error ? e.message : "Failed to enable Annual year.");
+                        } finally {
+                          setEnablingAnnualYear(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-amber-950 px-3 py-1.5 text-xs font-extrabold shadow-xs active:scale-95 transition cursor-pointer disabled:opacity-50"
+                      title={`Switch all employees, HODs, judges, and results to Annual ${annualYear}`}
+                    >
+                      <CheckCircle2 size={13} />
+                      <span>
+                        {enablingAnnualYear
+                          ? `Enabling ${annualYear}…`
+                          : `Enable Annual ${annualYear} Everywhere`}
+                      </span>
+                    </button>
+                  )
+                )}
+
+                {annualYear !== activeAnnualYear && (
+                  <span className="text-[11px] font-semibold text-amber-800">
+                    Preview only — users currently see Annual {activeAnnualYear}
+                  </span>
+                )}
+              </div>
+            ) : month && setMonth && monthOptions ? (
               <div className="flex items-center gap-2.5">
                 <span className="text-xs font-extrabold uppercase tracking-wider text-blue-950 flex items-center gap-1.5">
                   <Calendar size={14} className="text-blue-700" />
@@ -788,7 +887,7 @@ export const HrView: React.FC<HrViewProps> = ({
                   ))}
                 </select>
               </div>
-            )}
+            ) : null}
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
@@ -915,8 +1014,10 @@ export const HrView: React.FC<HrViewProps> = ({
               <Scale size={18} className="text-sky-600" />
             </div>
             <p className="text-2xl font-black text-blue-950">
-              {pool.reduce((a, n) => a + panelScore(cycle, n.id).count, 0)}
-              <span className="text-sm text-slate-400 font-semibold"> / {pool.length * PANEL_SIZE}</span>
+              {res.flatMap((r) => r.ranked).reduce((a, x) => a + x.count, 0)}
+              <span className="text-sm text-slate-400 font-semibold">
+                {" "}/ {res.flatMap((r) => r.ranked).length * PANEL_SIZE}
+              </span>
             </p>
             <span className="text-[11px] text-sky-700 font-medium">Panel Votes Submitted</span>
           </div>
@@ -1296,23 +1397,30 @@ export const HrView: React.FC<HrViewProps> = ({
                             : "border-slate-100 bg-slate-50/50 hover:bg-slate-50"
                         }`}
                       >
-                        <div className="flex items-center gap-2.5">
-                          <span
-                            className={`flex h-6 w-6 items-center justify-center rounded-full text-xs font-bold ${
-                              isWinner && cycle.stage === "announced"
-                                ? "bg-amber-400 text-amber-950 font-extrabold"
-                                : "bg-blue-900/10 text-blue-950"
-                            }`}
-                          >
-                            #{rankNumber}
-                          </span>
-                          <div>
-                            <strong className="block text-xs font-bold text-blue-950">{x.nom.name}</strong>
-                            <span className="text-[10px] text-slate-500 font-mono">
-                              {unitById(x.nom.unit)?.name} ({x.nom.code})
+            <div className="flex items-center gap-2.5">
+                            <span
+                              className={`flex h-6 w-6 items-center justify-center rounded-full text-xs font-bold ${
+                                isWinner && cycle.stage === "announced"
+                                  ? "bg-amber-400 text-amber-950 font-extrabold"
+                                  : "bg-blue-900/10 text-blue-950"
+                              }`}
+                            >
+                              #{rankNumber}
                             </span>
+                            <div>
+                              <strong className="block text-xs font-bold text-blue-950">
+                                {x.projectName ? x.projectName : x.nom.name}
+                              </strong>
+                              <span className="text-[10px] text-slate-500 font-mono">
+                                {x.projectName && x.teamMembers
+                                  ? (() => {
+                                      const uniq = x.cftUniqueMembers || getCftUniqueParticipants(x.teamMembers);
+                                      return `CFT Team (${uniq.length}): ${uniq.map((m) => `${m.name} (${m.code || "Non-DB"})`).join(", ")}`;
+                                    })()
+                                  : `${unitById(x.nom.unit)?.name} (${x.nom.code})`}
+                              </span>
+                            </div>
                           </div>
-                        </div>
                         <div className="flex items-center gap-2">
                           {isWinner && cycle.stage === "announced" && (
                             <Pill tone="gold">{isTie ? "Winner (Tie)" : "Winner"}</Pill>
@@ -1356,7 +1464,7 @@ export const HrView: React.FC<HrViewProps> = ({
                 <span>Date-Filtered History</span>
               </button>
             )}
-            {cycle.stage === "announced" && (
+            {!isAnnual && cycle.stage === "announced" && (
               <button
                 onClick={syncLedgerFromCurrentCycle}
                 className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-100 px-3.5 py-2 text-xs font-bold text-amber-900 hover:bg-amber-200 transition shadow-xs active:scale-95"

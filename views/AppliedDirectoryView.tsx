@@ -27,7 +27,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { unitById, catById, getDynamicUnits } from "../lib/constants";
-import { getCycleTimeline, getEffectiveEndDate, formatDatePretty } from "../lib/helpers";
+import { getCycleTimeline, getEffectiveEndDate, formatDatePretty, isAnnualCycle, formatCycleLabel } from "../lib/helpers";
 import { Cycle, Nomination, AuthUser } from "../lib/types";
 import Card from "../components/Card";
 import Pill from "../components/Pill";
@@ -195,15 +195,14 @@ export const AppliedDirectoryView: React.FC<AppliedDirectoryViewProps> = ({
     });
   }, [employeeDirectory, statusFilter, unitFilter, search]);
 
-  // Current Month Label
+  // Current Month / Cycle Label
+  const isAnnual = isAnnualCycle(cycle);
   const currentMonthLabel = useMemo(() => {
+    if (isAnnual) return formatCycleLabel(cycle.month);
     const found = monthOptions.find((o) => o.value === month);
     if (found) return found.label;
-    return new Date(`${month}-01T00:00:00`).toLocaleDateString("en-US", {
-      month: "long",
-      year: "numeric",
-    });
-  }, [month, monthOptions]);
+    return formatCycleLabel(month);
+  }, [isAnnual, cycle.month, month, monthOptions]);
 
   // Pending (Not Applied) Employees with valid emails
   const pendingEmployees = useMemo(() => {
@@ -429,23 +428,27 @@ HR & Recognition Committee`,
 
           {/* Month Selector & Quick Actions */}
           <div className="flex flex-wrap items-center gap-3 shrink-0">
-            {/* Month Selector */}
+            {/* Month / Cycle Selector */}
             <div className="flex items-center gap-2 rounded-xl bg-white/10 border border-white/20 px-3.5 py-2 backdrop-blur-sm shadow-sm">
               <Calendar size={15} className="text-sky-300" />
               <span className="text-xs font-bold text-sky-200 uppercase tracking-wider hidden sm:inline">
                 Cycle:
               </span>
-              <select
-                value={month}
-                onChange={(e) => setMonth(e.target.value)}
-                className="bg-transparent text-xs font-bold text-white outline-none cursor-pointer pr-2"
-              >
-                {monthOptions.map((o) => (
-                  <option key={o.value} value={o.value} className="bg-[#0A2540] text-white">
-                    {o.label}
-                  </option>
-                ))}
-              </select>
+              {isAnnual ? (
+                <span className="text-xs font-bold text-white pr-1">{currentMonthLabel}</span>
+              ) : (
+                <select
+                  value={month}
+                  onChange={(e) => setMonth(e.target.value)}
+                  className="bg-transparent text-xs font-bold text-white outline-none cursor-pointer pr-2"
+                >
+                  {monthOptions.map((o) => (
+                    <option key={o.value} value={o.value} className="bg-[#0A2540] text-white">
+                      {o.label}
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
 
             {/* Refresh Button */}

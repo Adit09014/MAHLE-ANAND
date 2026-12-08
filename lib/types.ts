@@ -1,5 +1,7 @@
 export type UnitKind = "Function" | "Plant" | "Department";
 
+export type CycleType = "monthly" | "annual";
+
 export interface Unit {
   id: string;
   name: string;
@@ -11,6 +13,11 @@ export interface Category {
   name: string;
   blurb: string;
   splitByGender?: boolean;
+  citationWatermark?: string;
+  prize?: string;
+  teamAward?: boolean;
+  femaleOnly?: boolean;
+  subValues?: string[];
 }
 
 export interface Stage {
@@ -26,6 +33,19 @@ export interface Judge {
   isPanelJudge?: boolean;
 }
 
+export interface CftTeamMember {
+  name: string;
+  code?: string;
+  unit?: string;
+  isExternal?: boolean;
+}
+
+export interface ProofAttachmentRef {
+  attachmentId: string;
+  fileName: string;
+  mimeType?: string;
+}
+
 export interface Nomination {
   id: string;
   name: string;
@@ -39,6 +59,13 @@ export interface Nomination {
   targetHod?: string;
   mafsValue?: string;
   evidence?: string;
+  cycleType?: CycleType;
+  torchBearerValue?: string;
+  projectName?: string;
+  cftMembers?: CftTeamMember[];
+  proofAttachmentId?: string;
+  proofFileName?: string;
+  proofAttachments?: ProofAttachmentRef[];
   submittedAt: string;
   validated: boolean | null;
   hrNote?: string;
@@ -63,6 +90,7 @@ export interface CycleTimeline {
 
 export interface Cycle {
   month: string;
+  cycleType?: CycleType;
   stage: string;
   judges: Judge[];
   nominations: Nomination[];
@@ -122,6 +150,9 @@ export interface PanelScoreResult {
 
 export interface RankedNominee extends PanelScoreResult {
   nom: Nomination;
+  projectName?: string;
+  teamMembers?: Nomination[];
+  cftUniqueMembers?: CftTeamMember[];
 }
 
 export interface CategoryResult {

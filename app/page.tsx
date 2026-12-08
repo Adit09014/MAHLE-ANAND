@@ -29,11 +29,12 @@ import {
   History,
 } from "lucide-react";
 import { UNITS, STAGES, POINTS, getDynamicUnits } from "../lib/constants";
-import { emptyCycle, getCycleTimeline, getEffectiveEndDate, formatDatePretty, getAutoStageFromTimeline } from "../lib/helpers";
-import { loadCycle, saveCycle, loadBranding, loadPoints, loadAllCycleStatuses } from "../lib/storage";
+import { emptyCycle, emptyAnnualCycle, getCycleTimeline, getEffectiveEndDate, formatDatePretty, getAutoStageFromTimeline, isAnnualCycle, formatCycleLabel } from "../lib/helpers";
+import { loadCycle, saveCycle, loadAnnualCycle, saveAnnualCycle, loadBranding, loadPoints, loadAllCycleStatuses, loadAllAnnualCycleStatuses, saveActiveAnnualYear } from "../lib/storage";
 import { getAuthSession, logoutUser } from "../lib/auth";
-import { Cycle, PointsState, Branding, Role, AuthUser } from "../lib/types";
+import { Cycle, CycleType, PointsState, Branding, Role, AuthUser } from "../lib/types";
 import BrandMark from "../components/BrandMark";
+import CycleModeGate, { CycleModeBanner } from "../components/CycleModeGate";
 import DashboardView from "../views/DashboardView";
 import NominateView from "../views/NominateView";
 import HodView from "../views/HodView";
@@ -54,7 +55,15 @@ export default function RRAdmin() {
 
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [month, setMonth] = useState(thisMonth);
+  const [activeAnnualYear, setActiveAnnualYear] = useState<string>("2026");
+  const [hrAnnualYear, setHrAnnualYear] = useState<string | null>(null);
+  const annualKey = `ANNUAL-${activeAnnualYear}`;
+  const hrTargetAnnualYear = hrAnnualYear || activeAnnualYear;
+  const hrAnnualKey = `ANNUAL-${hrTargetAnnualYear}`;
+
   const [cycle, setCycle] = useState<Cycle>(emptyCycle(thisMonth));
+  const [annualCycle, setAnnualCycle] = useState<Cycle>(emptyAnnualCycle("ANNUAL-2026"));
+  const [hrAnnualCycle, setHrAnnualCycle] = useState<Cycle>(emptyAnnualCycle("ANNUAL-2026"));
   const [points, setPoints] = useState<PointsState>({});
   const [brand, setBrand] = useState<Branding>({ logoUrl: "" });
   const [cycleStatuses, setCycleStatuses] = useState<
@@ -67,6 +76,17 @@ export default function RRAdmin() {
       }
     >
   >({});
+  const [annualStatuses, setAnnualStatuses] = useState<
+    Record<
+      string,
+      {
+        stage: string;
+        announcedAt: string | null;
+        judges?: Array<{ id: string; name: string; code?: string }>;
+      }
+    >
+  >({});
+  const [modeByTab, setModeByTab] = useState<Partial<Record<TabId, CycleType | null>>>({});
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
   const [role, setRole] = useState<TabId>("dashboard");
@@ -96,10 +116,9 @@ export default function RRAdmin() {
 
   const dynamicUnits = useMemo(() => getDynamicUnits(allEmployees), [allEmployees]);
 
-  const monthOptions = useMemo(() => {
+  const buildMonthOptions = (pastMonths: number, futureMonths: number) => {
     const opts = [];
-    // Last 3 months (-3, -2, -1), Current month (0), Next 3 months (+1, +2, +3)
-    for (let i = -3; i <= 3; i++) {
+    for (let i = -pastMonths; i <= futureMonths; i++) {
       const d = new Date();
       d.setDate(1); // avoid 31st overflow
       d.setMonth(d.getMonth() + i);
@@ -110,7 +129,10 @@ export default function RRAdmin() {
       opts.push({ value: val, label });
     }
     return opts;
-  }, []);
+  };
+
+  const monthOptions = useMemo(() => buildMonthOptions(3, 3), []);
+  const hrMonthOptions = useMemo(() => buildMonthOptions(6, 3), []);
 
   // Filter out declared/announced months — only show months where result is pending
   const pendingMonthOptions = useMemo(() => {
@@ -139,25 +161,71 @@ export default function RRAdmin() {
     if (!silent) setLoading(true);
     setErr(null);
     try {
-      const [c, p, b, statuses] = await Promise.all([
+      const [c, p, b, statuses, annData] = await Promise.all([
         loadCycle(m),
         loadPoints(),
         loadBranding(),
         loadAllCycleStatuses(),
+        loadAllAnnualCycleStatuses(),
       ]);
+      const resolvedActiveYear = annData.activeYear || "2026";
+      const globalKey = `ANNUAL-${resolvedActiveYear}`;
+      const hrYear = hrAnnualYear || resolvedActiveYear;
+      const hrKey = `ANNUAL-${hrYear}`;
+
+      const [ac, hrAc] = await Promise.all([
+        loadAnnualCycle(globalKey),
+        hrKey !== globalKey ? loadAnnualCycle(hrKey) : Promise.resolve(null),
+      ]);
+
+      setActiveAnnualYear(resolvedActiveYear);
       setCycle(c);
+      setAnnualCycle(ac);
+      setHrAnnualCycle(hrAc || ac);
       setPoints(p);
       setBrand(b);
       setCycleStatuses(statuses);
+      setAnnualStatuses(annData.cycles);
     } catch (e) {
       if (!silent) setErr("Couldn't reach shared storage. Try refreshing the cycle.");
     }
     if (!silent) setLoading(false);
-  }, []);
+  }, [hrAnnualYear]);
 
   useEffect(() => {
     refresh(month);
   }, [month, refresh]);
+
+  const annualYearOptions = useMemo(() => {
+    const years = new Set<string>(["2026", "2027", "2028", "2029", "2030"]);
+    years.add(activeAnnualYear);
+    if (hrAnnualYear) years.add(hrAnnualYear);
+    Object.keys(annualStatuses || {}).forEach((k) => {
+      const yr = k.replace(/^ANNUAL-/i, "");
+      if (/^\d{4}$/.test(yr)) years.add(yr);
+    });
+    return Array.from(years).sort();
+  }, [activeAnnualYear, hrAnnualYear, annualStatuses]);
+
+  const handleSelectHrAnnualYear = async (year: string) => {
+    setHrAnnualYear(year);
+    try {
+      const loaded = await loadAnnualCycle(`ANNUAL-${year}`);
+      setHrAnnualCycle(loaded);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const handleEnableAnnualYearEverywhere = async (year: string) => {
+    const res = await saveActiveAnnualYear(year);
+    if (!res.ok) {
+      throw new Error(res.error || "Failed to update active Annual year.");
+    }
+    setActiveAnnualYear(year);
+    setHrAnnualYear(year);
+    await refresh(month, true);
+  };
 
   // Auto-sync cycle data periodically in the background (every 8s) and on window focus
   useEffect(() => {
@@ -183,88 +251,120 @@ export default function RRAdmin() {
     }
   }, [cycle.timeline, cycle.stage, loading]);
 
+  // Auto-stage for Annual cycle
+  useEffect(() => {
+    if (loading) return;
+    const autoAnnualStage = getAutoStageFromTimeline(annualCycle);
+    if (autoAnnualStage && autoAnnualStage !== annualCycle.stage) {
+      commit({ ...annualCycle, stage: autoAnnualStage });
+    }
+  }, [annualCycle.timeline, annualCycle.stage, loading]);
+
   const handleLogout = async () => {
     await logoutUser();
     router.push("/login");
     router.refresh();
   };
 
-  const commit = async (next: Cycle) => {
-    setCycle(next);
-    try {
-      // Always fetch the latest DB state first to avoid overwriting concurrent changes
-      const fresh = await loadCycle(next.month);
+  const mergeCyclePayload = (fresh: Cycle, next: Cycle): Cycle => {
+    const merged: Cycle = {
+      ...fresh,
+      cycleType: next.cycleType ?? fresh.cycleType,
+      stage: next.stage,
+      judges: next.judges,
+      timeline: next.timeline,
+      announcedAt: next.announcedAt !== undefined ? next.announcedAt : fresh.announcedAt,
+    };
 
-      // Merge: use the fresh DB data as baseline, overlay only the fields that changed
-      const merged: Cycle = {
-        ...fresh,
-        stage: next.stage,
-        judges: next.judges,
-        timeline: next.timeline,
-        announcedAt: next.announcedAt !== undefined ? next.announcedAt : fresh.announcedAt,
-      };
+    const nomMap = new Map<string, any>();
+    (fresh.nominations || []).forEach((n: any) => nomMap.set(n.id, n));
+    (next.nominations || []).forEach((n: any) => {
+      if (n._deleted) {
+        nomMap.set(n.id, n);
+        return;
+      }
+      const existing = nomMap.get(n.id);
+      if (!existing) {
+        nomMap.set(n.id, n);
+      } else {
+        const existTs = new Date(existing.submittedAt || 0).getTime();
+        const nextTs = new Date(n.submittedAt || 0).getTime();
+        nomMap.set(n.id, nextTs >= existTs ? { ...existing, ...n } : { ...n, ...existing });
+      }
+    });
+    merged.nominations = Array.from(nomMap.values());
 
-      // Merge nominations: prefer the version with more recent submittedAt, keep all
-      const nomMap = new Map<string, any>();
-      (fresh.nominations || []).forEach((n: any) => nomMap.set(n.id, n));
-      (next.nominations || []).forEach((n: any) => {
-        if (n._deleted) {
-          nomMap.set(n.id, n);
-          return;
-        }
-        const existing = nomMap.get(n.id);
-        if (!existing) {
-          nomMap.set(n.id, n);
-        } else {
-          // Keep whichever has the later submittedAt, or the incoming one
-          const existTs = new Date(existing.submittedAt || 0).getTime();
-          const nextTs = new Date(n.submittedAt || 0).getTime();
-          nomMap.set(n.id, nextTs >= existTs ? { ...existing, ...n } : { ...n, ...existing });
-        }
+    const mergedEndorsed: Record<string, Record<string, string>> = {};
+    if (fresh.endorsed) {
+      Object.keys(fresh.endorsed).forEach((uId) => {
+        mergedEndorsed[uId] = { ...(fresh.endorsed[uId] || {}) };
       });
-      merged.nominations = Array.from(nomMap.values());
+    }
+    if (next.endorsed) {
+      Object.keys(next.endorsed).forEach((uId) => {
+        mergedEndorsed[uId] = { ...(next.endorsed[uId] || {}) };
+      });
+    }
+    merged.endorsed = mergedEndorsed;
 
-      // Merge endorsed: for units the incoming payload explicitly touches, incoming is
-      // authoritative (allows withdrawals). For units NOT in incoming, keep DB values
-      // (prevents stale Admin state from wiping HOD endorsements).
-      const mergedEndorsed: Record<string, Record<string, string>> = {};
-      // Start with fresh DB endorsements for ALL units
-      if (fresh.endorsed) {
-        Object.keys(fresh.endorsed).forEach((uId) => {
-          mergedEndorsed[uId] = { ...(fresh.endorsed[uId] || {}) };
-        });
-      }
-      // For units explicitly in the incoming payload, REPLACE with incoming.
-      // Withdrawal signals (empty strings) are passed through to the server.
-      if (next.endorsed) {
-        Object.keys(next.endorsed).forEach((uId) => {
-          mergedEndorsed[uId] = { ...(next.endorsed[uId] || {}) };
-        });
-      }
-      merged.endorsed = mergedEndorsed;
+    const mergedScores: Record<string, Record<string, number>> = { ...(fresh.scores || {}) };
+    if (next.scores) {
+      Object.keys(next.scores).forEach((nomId) => {
+        const incoming = next.scores[nomId] || {};
+        const existing = mergedScores[nomId] || {};
+        const combined = { ...existing, ...incoming };
 
-      // Merge scores: combine scores, process -1 as a deletion signal
-      const mergedScores: Record<string, Record<string, number>> = { ...(fresh.scores || {}) };
-      if (next.scores) {
-        Object.keys(next.scores).forEach((nomId) => {
-          const incoming = next.scores[nomId] || {};
-          const existing = mergedScores[nomId] || {};
-          const combined = { ...existing, ...incoming };
-
-          Object.keys(combined).forEach((jId) => {
-            if (combined[jId] === -1) {
-              delete combined[jId];
-            }
-          });
-
-          if (Object.keys(combined).length > 0) {
-            mergedScores[nomId] = combined;
-          } else {
-            delete mergedScores[nomId];
+        Object.keys(combined).forEach((jId) => {
+          if (combined[jId] === -1) {
+            delete combined[jId];
           }
         });
+
+        if (Object.keys(combined).length > 0) {
+          mergedScores[nomId] = combined;
+        } else {
+          delete mergedScores[nomId];
+        }
+      });
+    }
+    merged.scores = mergedScores;
+    return merged;
+  };
+
+  const commit = async (next: Cycle) => {
+    const annual = isAnnualCycle(next);
+    if (annual) {
+      if (next.month === annualKey) setAnnualCycle(next);
+      if (next.month === hrAnnualKey) setHrAnnualCycle(next);
+      try {
+        const fresh = await loadAnnualCycle(next.month);
+        const merged = mergeCyclePayload(fresh, { ...next, cycleType: "annual" });
+        if (next.month === annualKey) setAnnualCycle(merged);
+        if (next.month === hrAnnualKey) setHrAnnualCycle(merged);
+        const saved = await saveAnnualCycle(merged);
+        if (saved) {
+          if (saved.month === annualKey) setAnnualCycle(saved);
+          if (saved.month === hrAnnualKey) setHrAnnualCycle(saved);
+          setAnnualStatuses((prev) => ({
+            ...prev,
+            [saved.month]: {
+              stage: saved.stage,
+              announcedAt: saved.announcedAt || null,
+              judges: saved.judges || [],
+            },
+          }));
+        }
+        setErr(null);
+      } catch (e: unknown) {
+        setErr(e instanceof Error ? e.message : "That annual change didn't save. Ensure the Annual SQL tables exist and try again.");
       }
-      merged.scores = mergedScores;
+      return;
+    }
+
+    setCycle(next);
+    try {
+      const fresh = await loadCycle(next.month);
+      const merged = mergeCyclePayload(fresh, next);
 
       setCycle(merged);
       const saved = await saveCycle(merged);
@@ -286,11 +386,13 @@ export default function RRAdmin() {
   };
 
   const locked = cycle.stage === "announced";
+  const annualLocked = annualCycle.stage === "announced";
 
   const monthLabel = new Date(`${month}-01T00:00:00`).toLocaleDateString(
     "en-IN",
     { month: "long", year: "numeric" }
   );
+  const annualLabel = formatCycleLabel(annualKey);
 
   // All potential tabs matching reference UI naming & icons
   const allTabs: Array<{ id: TabId; label: string; icon: React.ComponentType<{ size?: number; className?: string }> }> = [
@@ -332,7 +434,20 @@ export default function RRAdmin() {
     return monthOptions.filter((o) => isUserJudgeForMonth(o.value));
   }, [monthOptions, isUserJudgeForMonth]);
 
-  const isPanelJudge = judgeMonthOptions.length > 0;
+  // Check if current user is an appointed judge for the Annual cycle
+  const isUserAnnualJudge = useMemo(() => {
+    if (!currentUser) return false;
+    const uCode = (currentUser.code || "").trim().toUpperCase();
+    const uName = (currentUser.name || "").trim().toLowerCase();
+    const judgesList = annualCycle?.judges || annualStatuses[annualKey]?.judges || [];
+    return judgesList.some(
+      (j) =>
+        (j.code && j.code.trim().toUpperCase() === uCode) ||
+        (j.name && uName && j.name.trim().toLowerCase() === uName)
+    );
+  }, [currentUser, annualCycle, annualStatuses, annualKey]);
+
+  const isPanelJudge = judgeMonthOptions.length > 0 || isUserAnnualJudge;
   const isAdmin = Boolean(currentUser?.isAdmin) || currentUser?.role === "admin";
   const isHOD = Boolean(currentUser?.isHOD) || currentUser?.role === "hod";
   const isHR = currentUser?.role === "hr";
@@ -401,7 +516,7 @@ export default function RRAdmin() {
             <BrandMark url={brand.logoUrl} className="h-9 max-w-full w-auto" />
             <div>
               <h1 className="text-sm font-extrabold tracking-tight text-blue-950 leading-tight">
-                MAHLE ANAND Filter Syssdtem
+                MAHLE ANAND Filter System
               </h1>
               <p className="text-[11px] font-medium text-slate-400">
                 Corporate Rewards
@@ -494,7 +609,7 @@ export default function RRAdmin() {
             )}
 
             {/* Judge position selector for Judge or HR */}
-            {activeRole === "judge" && (
+            {activeRole === "judge" && modeByTab.judge && (
               <div className="flex items-center gap-2">
                 <select
                   value={asJudge}
@@ -502,7 +617,7 @@ export default function RRAdmin() {
                   onChange={(e) => setAsJudge(e.target.value)}
                   className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-blue-950 shadow-xs"
                 >
-                  {cycle.judges.map((j, i) => (
+                  {(modeByTab.judge === "annual" ? annualCycle.judges : cycle.judges).map((j, i) => (
                     <option key={j.id} value={j.id}>
                       {j.name ? j.name : `Judge ${i + 1} (unnamed)`}
                     </option>
@@ -581,94 +696,240 @@ export default function RRAdmin() {
                 />
               )}
               {activeRole === "employee" && (
-                <NominateView
-                  cycle={cycle}
-                  commit={commit}
-                  currentUser={currentUser}
-                  locked={locked}
-                  month={month}
-                  setMonth={setMonth}
-                  monthOptions={pendingMonthOptions.length > 0 ? pendingMonthOptions : monthOptions}
-                />
+                !modeByTab.employee ? (
+                  <CycleModeGate
+                    title="Self-Nomination — Choose Award Cycle"
+                    subtitle="Select whether you want to file a Monthly R&R nomination or an Annual Award nomination."
+                    monthlyLabel={monthLabel}
+                    monthlyStage={cycle.stage}
+                    annualKey={annualKey}
+                    annualStage={annualCycle.stage}
+                    onSelect={(m) => setModeByTab((prev) => ({ ...prev, employee: m }))}
+                  />
+                ) : (
+                  <>
+                    <CycleModeBanner
+                      mode={modeByTab.employee}
+                      cycleLabel={modeByTab.employee === "annual" ? annualLabel : monthLabel}
+                      onSwitch={() => setModeByTab((prev) => ({ ...prev, employee: null }))}
+                    />
+                    <NominateView
+                      cycle={modeByTab.employee === "annual" ? annualCycle : cycle}
+                      commit={commit}
+                      currentUser={currentUser}
+                      locked={modeByTab.employee === "annual" ? annualLocked : locked}
+                      month={modeByTab.employee === "annual" ? annualKey : month}
+                      setMonth={setMonth}
+                      monthOptions={pendingMonthOptions.length > 0 ? pendingMonthOptions : monthOptions}
+                      cycleMode={modeByTab.employee}
+                    />
+                  </>
+                )
               )}
               {activeRole === "hod" && (
-                <HodView
-                  unitId={asUnit}
-                  cycle={cycle}
-                  commit={commit}
-                  locked={locked}
-                  isAdmin={isAdmin}
-                  onUnitChange={setAsUnit}
-                  readOnly={
-                    !isAdmin &&
-                    currentUser?.role === "hr" &&
-                    !(currentUser?.isHOD && asUnit === currentUser?.unitId)
-                  }
-                  month={month}
-                  setMonth={setMonth}
-                  monthOptions={pendingMonthOptions.length > 0 ? pendingMonthOptions : monthOptions}
-                />
+                !modeByTab.hod ? (
+                  <CycleModeGate
+                    title="HOD Endorsements — Choose Award Cycle"
+                    subtitle="Select Monthly or Annual to review and endorse department nominations."
+                    monthlyLabel={monthLabel}
+                    monthlyStage={cycle.stage}
+                    annualKey={annualKey}
+                    annualStage={annualCycle.stage}
+                    onSelect={(m) => setModeByTab((prev) => ({ ...prev, hod: m }))}
+                  />
+                ) : (
+                  <>
+                    <CycleModeBanner
+                      mode={modeByTab.hod}
+                      cycleLabel={modeByTab.hod === "annual" ? annualLabel : monthLabel}
+                      onSwitch={() => setModeByTab((prev) => ({ ...prev, hod: null }))}
+                    />
+                    <HodView
+                      unitId={asUnit}
+                      cycle={modeByTab.hod === "annual" ? annualCycle : cycle}
+                      commit={commit}
+                      locked={modeByTab.hod === "annual" ? annualLocked : locked}
+                      isAdmin={isAdmin}
+                      onUnitChange={setAsUnit}
+                      readOnly={
+                        !isAdmin &&
+                        currentUser?.role === "hr" &&
+                        !(currentUser?.isHOD && asUnit === currentUser?.unitId)
+                      }
+                      month={modeByTab.hod === "annual" ? annualKey : month}
+                      setMonth={setMonth}
+                      monthOptions={pendingMonthOptions.length > 0 ? pendingMonthOptions : monthOptions}
+                    />
+                  </>
+                )
               )}
               {activeRole === "judge" && (
-                <JudgeView
-                  judgeId={asJudge}
-                  cycle={cycle}
-                  commit={commit}
-                  locked={locked}
-                  currentUser={currentUser}
-                  month={month}
-                  setMonth={setMonth}
-                  monthOptions={judgeMonthOptions}
-                />
+                !modeByTab.judge ? (
+                  <CycleModeGate
+                    title="Panel Scoring — Choose Award Cycle"
+                    subtitle="Select whether you are evaluating Monthly R&R nominations or Annual Award nominations."
+                    monthlyLabel={monthLabel}
+                    monthlyStage={cycle.stage}
+                    monthlyDisabled={!isAdmin && judgeMonthOptions.length === 0}
+                    monthlyDisabledReason="Not appointed for Monthly panel"
+                    annualKey={annualKey}
+                    annualStage={annualCycle.stage}
+                    annualDisabled={!isAdmin && !isUserAnnualJudge}
+                    annualDisabledReason="Not appointed for Annual panel"
+                    onSelect={(m) => setModeByTab((prev) => ({ ...prev, judge: m }))}
+                  />
+                ) : (
+                  <>
+                    <CycleModeBanner
+                      mode={modeByTab.judge}
+                      cycleLabel={modeByTab.judge === "annual" ? annualLabel : monthLabel}
+                      onSwitch={() => setModeByTab((prev) => ({ ...prev, judge: null }))}
+                    />
+                    <JudgeView
+                      judgeId={asJudge}
+                      cycle={modeByTab.judge === "annual" ? annualCycle : cycle}
+                      commit={commit}
+                      locked={modeByTab.judge === "annual" ? annualLocked : locked}
+                      currentUser={currentUser}
+                      month={modeByTab.judge === "annual" ? annualKey : month}
+                      setMonth={setMonth}
+                      monthOptions={judgeMonthOptions}
+                    />
+                  </>
+                )
               )}
               {activeRole === "hr" && (
-                <HrView
-                  cycle={cycle}
-                  commit={commit}
-                  points={points}
-                  setPoints={setPoints}
-                  monthLabel={monthLabel}
-                  brand={brand}
-                  setBrand={setBrand}
-                  month={month}
-                  setMonth={setMonth}
-                  monthOptions={monthOptions}
-                  onNavigateToEmployees={isAdmin ? () => setRole("employees") : undefined}
-                  onNavigateToApplied={() => setRole("applied")}
-                  onNavigateToHistory={() => setRole("history")}
-                  onNavigateToEndorse={() => setRole("hod")}
-                />
+                !modeByTab.hr ? (
+                  <CycleModeGate
+                    title="HR Console — Choose Award Cycle"
+                    subtitle="Select Monthly R&R or Annual Awards to manage timelines, judges, standings, and winner declarations."
+                    monthlyLabel={monthLabel}
+                    monthlyStage={cycle.stage}
+                    annualKey={annualKey}
+                    annualStage={annualCycle.stage}
+                    onSelect={(m) => setModeByTab((prev) => ({ ...prev, hr: m }))}
+                  />
+                ) : (
+                  <>
+                    <CycleModeBanner
+                      mode={modeByTab.hr}
+                      cycleLabel={modeByTab.hr === "annual" ? formatCycleLabel(hrAnnualKey) : monthLabel}
+                      onSwitch={() => setModeByTab((prev) => ({ ...prev, hr: null }))}
+                    />
+                    <HrView
+                      cycle={modeByTab.hr === "annual" ? hrAnnualCycle : cycle}
+                      commit={commit}
+                      points={points}
+                      setPoints={setPoints}
+                      monthLabel={modeByTab.hr === "annual" ? formatCycleLabel(hrAnnualKey) : monthLabel}
+                      brand={brand}
+                      setBrand={setBrand}
+                      month={modeByTab.hr === "annual" ? hrAnnualKey : month}
+                      setMonth={setMonth}
+                      monthOptions={hrMonthOptions}
+                      annualYear={hrTargetAnnualYear}
+                      activeAnnualYear={activeAnnualYear}
+                      annualYearOptions={annualYearOptions}
+                      onSelectAnnualYear={handleSelectHrAnnualYear}
+                      onEnableAnnualYearEverywhere={handleEnableAnnualYearEverywhere}
+                      onNavigateToEmployees={isAdmin ? () => setRole("employees") : undefined}
+                      onNavigateToApplied={() => setRole("applied")}
+                      onNavigateToHistory={() => setRole("history")}
+                      onNavigateToEndorse={() => setRole("hod")}
+                    />
+                  </>
+                )
               )}
               {activeRole === "employees" && isAdmin && (
                 <EmployeesView currentUser={currentUser} />
               )}
               {activeRole === "applied" && (isAdmin || isHR) && (
-                <AppliedDirectoryView
-                  currentUser={currentUser}
-                  month={month}
-                  setMonth={setMonth}
-                  monthOptions={monthOptions}
-                  cycle={cycle}
-                  onNavigateToNominate={() => setRole("employee")}
-                  commit={commit}
-                />
+                !modeByTab.applied ? (
+                  <CycleModeGate
+                    title="Applied Directory — Choose Award Cycle"
+                    subtitle="Track Monthly or Annual self-nomination participation across employees."
+                    monthlyLabel={monthLabel}
+                    monthlyStage={cycle.stage}
+                    annualKey={annualKey}
+                    annualStage={annualCycle.stage}
+                    onSelect={(m) => setModeByTab((prev) => ({ ...prev, applied: m }))}
+                  />
+                ) : (
+                  <>
+                    <CycleModeBanner
+                      mode={modeByTab.applied}
+                      cycleLabel={modeByTab.applied === "annual" ? annualLabel : monthLabel}
+                      onSwitch={() => setModeByTab((prev) => ({ ...prev, applied: null }))}
+                    />
+                    <AppliedDirectoryView
+                      currentUser={currentUser}
+                      month={modeByTab.applied === "annual" ? annualKey : month}
+                      setMonth={setMonth}
+                      monthOptions={monthOptions}
+                      cycle={modeByTab.applied === "annual" ? annualCycle : cycle}
+                      onNavigateToNominate={() => setRole("employee")}
+                      commit={commit}
+                    />
+                  </>
+                )
               )}
               {activeRole === "history" && (isAdmin || isHR) && (
-                <PointsHistoryView
-                  currentUser={currentUser}
-                  points={points}
-                  setPoints={setPoints}
-                />
+                !modeByTab.history ? (
+                  <CycleModeGate
+                    title="Points History — Choose Ledger Type"
+                    subtitle="View Monthly R&R LSIP Points Ledger or Annual Awards Scores & Winners History."
+                    monthlyLabel={monthLabel}
+                    monthlyStage={cycle.stage}
+                    annualKey={annualKey}
+                    annualStage={annualCycle.stage}
+                    onSelect={(m) => setModeByTab((prev) => ({ ...prev, history: m }))}
+                  />
+                ) : (
+                  <>
+                    <CycleModeBanner
+                      mode={modeByTab.history}
+                      cycleLabel={modeByTab.history === "annual" ? annualLabel : monthLabel}
+                      onSwitch={() => setModeByTab((prev) => ({ ...prev, history: null }))}
+                    />
+                    <PointsHistoryView
+                      currentUser={currentUser}
+                      points={points}
+                      setPoints={setPoints}
+                      cycleMode={modeByTab.history}
+                      activeAnnualYear={activeAnnualYear}
+                      annualYearOptions={annualYearOptions}
+                    />
+                  </>
+                )
               )}
               {activeRole === "results" && (
-                <ResultsView
-                  cycle={cycle}
-                  month={month}
-                  setMonth={setMonth}
-                  monthOptions={monthOptions}
-                  currentUser={currentUser}
-                  onNavigateToHr={() => setRole("hr")}
-                />
+                !modeByTab.results ? (
+                  <CycleModeGate
+                    title="Results & Winners — Choose Award Cycle"
+                    subtitle="View published winners for Monthly R&R or Annual Awards."
+                    monthlyLabel={monthLabel}
+                    monthlyStage={cycle.stage}
+                    annualKey={annualKey}
+                    annualStage={annualCycle.stage}
+                    onSelect={(m) => setModeByTab((prev) => ({ ...prev, results: m }))}
+                  />
+                ) : (
+                  <>
+                    <CycleModeBanner
+                      mode={modeByTab.results}
+                      cycleLabel={modeByTab.results === "annual" ? annualLabel : monthLabel}
+                      onSwitch={() => setModeByTab((prev) => ({ ...prev, results: null }))}
+                    />
+                    <ResultsView
+                      cycle={modeByTab.results === "annual" ? annualCycle : cycle}
+                      month={modeByTab.results === "annual" ? annualKey : month}
+                      setMonth={setMonth}
+                      monthOptions={monthOptions}
+                      currentUser={currentUser}
+                      onNavigateToHr={() => setRole("hr")}
+                    />
+                  </>
+                )
               )}
               {activeRole === "settings" && (
                 <SettingsView

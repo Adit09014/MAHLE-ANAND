@@ -1,7 +1,105 @@
-import { Cycle, Nomination, PanelScoreResult, RankedNominee, CategoryResult, CycleTimeline, PhaseTimeline } from "./types";
-import { CATEGORIES } from "./constants";
+import { Cycle, Nomination, PanelScoreResult, RankedNominee, CategoryResult, CycleTimeline, PhaseTimeline, CftTeamMember, ProofAttachmentRef } from "./types";
+import { CATEGORIES, ANNUAL_CATEGORIES, TORCH_BEARER_VALUES } from "./constants";
+
+export function isAnnualCycleKey(key?: string | null): boolean {
+  return Boolean(key && key.toUpperCase().startsWith("ANNUAL-"));
+}
+
+export function isAnnualCycle(cycle?: Partial<Cycle> | null): boolean {
+  return cycle?.cycleType === "annual" || isAnnualCycleKey(cycle?.month);
+}
+
+export function formatCycleLabel(cycleKey: string): string {
+  if (isAnnualCycleKey(cycleKey)) {
+    const year = cycleKey.split("-")[1] || new Date().getFullYear();
+    return `Annual ${year}`;
+  }
+  const d = new Date(`${cycleKey}-01T00:00:00`);
+  if (isNaN(d.getTime())) return cycleKey;
+  return d.toLocaleDateString("en-IN", { month: "long", year: "numeric" });
+}
+
+export function getCftScoreKey(projectName: string): string {
+  return `cft::${(projectName || "unnamed").trim().toLowerCase()}`;
+}
+
+export function getNominationAttachments(nom?: Partial<Nomination> | null): ProofAttachmentRef[] {
+  if (!nom) return [];
+  if (nom.proofAttachments && nom.proofAttachments.length > 0) {
+    return nom.proofAttachments;
+  }
+  if (nom.proofAttachmentId) {
+    return [
+      {
+        attachmentId: nom.proofAttachmentId,
+        fileName: nom.proofFileName || "Proof Image",
+        mimeType: "image/jpeg",
+      },
+    ];
+  }
+  return [];
+}
+
+export function getCftUniqueParticipants(nominations: Nomination[]): CftTeamMember[] {
+  const seen = new Set<string>();
+  const out: CftTeamMember[] = [];
+
+  const addMember = (m: CftTeamMember) => {
+    const cleanName = (m.name || "").trim();
+    const cleanCode = (m.code || "").trim().toUpperCase();
+    if (!cleanName && !cleanCode) return;
+    const key = cleanCode ? `code:${cleanCode}` : `name:${cleanName.toLowerCase()}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({
+      name: cleanName || cleanCode,
+      code: cleanCode || undefined,
+      unit: m.unit,
+      isExternal: Boolean(m.isExternal || !cleanCode),
+    });
+  };
+
+  nominations.forEach((n) => {
+    addMember({ name: n.name, code: n.code, unit: n.unit, isExternal: false });
+    (n.cftMembers || []).forEach(addMember);
+  });
+
+  return out;
+}
+
+export function getNominationEndorseKey(nom: Nomination, annual: boolean): string {
+  if (!annual) return nom.category;
+  if (nom.category === "torchbearer") {
+    return `torchbearer::${nom.torchBearerValue || ""}`;
+  }
+  if (nom.category === "best_project_cft") {
+    return `best_project_cft::${nom.id}`;
+  }
+  return nom.category;
+}
 
 export function getDefaultTimeline(month: string): CycleTimeline {
+  if (isAnnualCycleKey(month)) {
+    const y = Number(month.split("-")[1]) || new Date().getFullYear();
+    return {
+      nomination: {
+        startDate: `${y}-12-01`,
+        endDate: `${y}-12-10`,
+        isExtended: false,
+      },
+      hodEndorsement: {
+        startDate: `${y}-12-11`,
+        endDate: `${y}-12-15`,
+        isExtended: false,
+      },
+      panelScoring: {
+        startDate: `${y}-12-16`,
+        endDate: `${y}-12-20`,
+        isExtended: false,
+      },
+    };
+  }
+
   const [year, mStr] = month.split("-");
   let y = Number(year) || 2026;
   let m = Number(mStr) || 8;
@@ -146,6 +244,7 @@ export function formatDatePretty(dateStr: string): string {
 export function emptyCycle(month: string): Cycle {
   return {
     month,
+    cycleType: isAnnualCycleKey(month) ? "annual" : "monthly",
     stage: "nomination",
     judges: [
       { id: "j1", name: "" },
@@ -157,6 +256,24 @@ export function emptyCycle(month: string): Cycle {
     scores: {},
     announcedAt: null,
     timeline: getDefaultTimeline(month),
+  };
+}
+
+export function emptyAnnualCycle(cycleKey: string): Cycle {
+  return {
+    month: cycleKey,
+    cycleType: "annual",
+    stage: "nomination",
+    judges: [
+      { id: "j1", name: "" },
+      { id: "j2", name: "" },
+      { id: "j3", name: "" },
+    ],
+    nominations: [],
+    endorsed: {},
+    scores: {},
+    announcedAt: null,
+    timeline: getDefaultTimeline(cycleKey),
   };
 }
 
@@ -197,6 +314,65 @@ export function getTopWinners(ranked: RankedNominee[]): RankedNominee[] {
 
 export function results(cycle: Cycle): CategoryResult[] {
   const out: CategoryResult[] = [];
+  if (isAnnualCycle(cycle)) {
+    const endorsedPool = endorsedList(cycle);
+    ANNUAL_CATEGORIES.forEach((cat) => {
+      const pool = endorsedPool.filter((n) => n.category === cat.id);
+
+      if (cat.id === "torchbearer") {
+        TORCH_BEARER_VALUES.forEach((val) => {
+          const ranked = pool
+            .filter((n) => n.torchBearerValue === val)
+            .map((n) => ({ nom: n, ...panelScore(cycle, n.id) }))
+            .sort((a, b) => (b.avg ?? -1) - (a.avg ?? -1));
+          const winners = getTopWinners(ranked);
+          out.push({ category: cat, slotLabel: val, ranked, winners });
+        });
+        return;
+      }
+
+      if (cat.teamAward) {
+        // Group Best Project - CFT endorsed participants by project name (1 team = 1 entry)
+        const groups = new Map<string, { displayName: string; members: Nomination[] }>();
+        pool.forEach((n) => {
+          const rawName = (n.projectName || "Unnamed Project").trim();
+          const normKey = rawName.toLowerCase();
+          if (!groups.has(normKey)) {
+            groups.set(normKey, { displayName: rawName, members: [] });
+          }
+          groups.get(normKey)!.members.push(n);
+        });
+
+        const ranked: RankedNominee[] = Array.from(groups.values())
+          .map(({ displayName, members }) => {
+            const scoreKey = getCftScoreKey(displayName);
+            const scoreRes =
+              cycle.scores?.[scoreKey] !== undefined
+                ? panelScore(cycle, scoreKey)
+                : panelScore(cycle, members[0].id);
+            return {
+              nom: members[0],
+              projectName: displayName,
+              teamMembers: members,
+              cftUniqueMembers: getCftUniqueParticipants(members),
+              ...scoreRes,
+            };
+          })
+          .sort((a, b) => (b.avg ?? -1) - (a.avg ?? -1));
+        const winners = getTopWinners(ranked);
+        out.push({ category: cat, slotLabel: "Team Project", ranked, winners });
+        return;
+      }
+
+      const ranked = pool
+        .map((n) => ({ nom: n, ...panelScore(cycle, n.id) }))
+        .sort((a, b) => (b.avg ?? -1) - (a.avg ?? -1));
+      const winners = getTopWinners(ranked);
+      out.push({ category: cat, slotLabel: null, ranked, winners });
+    });
+    return out;
+  }
+
   CATEGORIES.forEach((cat) => {
     const pool = endorsedList(cycle).filter((n) => n.category === cat.id);
     const slots: Array<{ label: string | null; filter: (n: Nomination) => boolean }> = cat.splitByGender

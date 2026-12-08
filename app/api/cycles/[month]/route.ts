@@ -170,7 +170,7 @@ export async function POST(
     saveReq.input("dataJson", sql.NVarChar(sql.MAX), JSON.stringify(finalCycle));
 
     await saveReq.query(`
-      MERGE dbo.Cycles AS target
+      MERGE dbo.Cycles WITH (HOLDLOCK) AS target
       USING (VALUES (@month, @dataJson)) AS source (Month, DataJSON)
       ON target.Month = source.Month
       WHEN MATCHED THEN

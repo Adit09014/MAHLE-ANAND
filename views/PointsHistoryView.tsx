@@ -23,13 +23,40 @@ import Card from "../components/Card";
 import Label from "../components/Label";
 import Pill from "../components/Pill";
 import { catById, unitById } from "../lib/constants";
-import { PointsState, PointRecord, Win, AuthUser, EmployeeRecord } from "../lib/types";
-import { loadPoints, savePoints } from "../lib/storage";
+import { PointsState, Win, AuthUser, EmployeeRecord, Cycle, CycleType } from "../lib/types";
+import { loadPoints, loadAnnualCycle, loadAllAnnualCycleStatuses } from "../lib/storage";
+import { results, getTopWinners, getCftUniqueParticipants, formatCycleLabel } from "../lib/helpers";
 
 export interface PointsHistoryViewProps {
   currentUser?: AuthUser | null;
   points?: PointsState;
   setPoints?: React.Dispatch<React.SetStateAction<PointsState>>;
+  cycleMode?: CycleType;
+  activeAnnualYear?: string;
+  annualYearOptions?: string[];
+}
+
+interface AnnualAwardEntry {
+  categoryId: string;
+  categoryName: string;
+  slotLabel: string | null;
+  projectName?: string;
+  prize?: string;
+  score: number;
+  isWinner: boolean;
+}
+
+interface AnnualEmployeeHistory {
+  key: string;
+  code: string;
+  name: string;
+  unit: string;
+  email?: string;
+  isExternal?: boolean;
+  entries: AnnualAwardEntry[];
+  evaluationsCount: number;
+  winsCount: number;
+  totalPoints: number;
 }
 
 interface FilteredEmployeePoints {
@@ -49,11 +76,21 @@ interface FilteredEmployeePoints {
 export const PointsHistoryView: React.FC<PointsHistoryViewProps> = ({
   currentUser,
   points: externalPoints,
-  setPoints: externalSetPoints,
+  cycleMode = "monthly",
+  activeAnnualYear = "2026",
+  annualYearOptions,
 }) => {
+  const isAnnualMode = cycleMode === "annual";
   // Local points state if not provided from parent
   const [internalPoints, setInternalPoints] = useState<PointsState>({});
   const points = externalPoints || internalPoints;
+
+  const [selectedAnnualYear, setSelectedAnnualYear] = useState<string>(activeAnnualYear);
+  const [annualCycle, setAnnualCycle] = useState<Cycle | null>(null);
+  const [annualYearsList, setAnnualYearsList] = useState<string[]>(
+    annualYearOptions && annualYearOptions.length > 0 ? annualYearOptions : ["2026", "2027"]
+  );
+  const [selectedAnnualEmp, setSelectedAnnualEmp] = useState<AnnualEmployeeHistory | null>(null);
 
   const [allEmployees, setAllEmployees] = useState<EmployeeRecord[]>([]);
   const [loading, setLoading] = useState(false);
@@ -88,9 +125,10 @@ export const PointsHistoryView: React.FC<PointsHistoryViewProps> = ({
     async function loadData() {
       setLoading(true);
       try {
-        const [empRes, ptsData] = await Promise.all([
+        const [empRes, ptsData, annStatusData] = await Promise.all([
           fetch("/api/employees"),
           !externalPoints ? loadPoints() : Promise.resolve(null),
+          isAnnualMode ? loadAllAnnualCycleStatuses() : Promise.resolve(null),
         ]);
 
         if (empRes.ok) {
@@ -101,14 +139,40 @@ export const PointsHistoryView: React.FC<PointsHistoryViewProps> = ({
         if (ptsData) {
           setInternalPoints(ptsData);
         }
-      } catch (e) {
+
+        if (annStatusData) {
+          const yrs = new Set<string>(annualYearOptions || ["2026", "2027"]);
+          if (annStatusData.activeYear) yrs.add(annStatusData.activeYear);
+          Object.keys(annStatusData.cycles || {}).forEach((k) => {
+            const yr = k.replace(/^ANNUAL-/i, "");
+            if (/^\d{4}$/.test(yr)) yrs.add(yr);
+          });
+          setAnnualYearsList(Array.from(yrs).sort());
+        }
+      } catch {
         /* ignore fetch error */
       } finally {
         setLoading(false);
       }
     }
     loadData();
-  }, [externalPoints]);
+  }, [externalPoints, isAnnualMode, annualYearOptions]);
+
+  // Load selected Annual cycle when in Annual History mode
+  useEffect(() => {
+    if (!isAnnualMode) return;
+    let cancelled = false;
+    loadAnnualCycle(`ANNUAL-${selectedAnnualYear}`)
+      .then((c) => {
+        if (!cancelled) setAnnualCycle(c);
+      })
+      .catch(() => {
+        /* ignore */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isAnnualMode, selectedAnnualYear]);
 
   // Employee Map for resolving emails and current departments
   const employeeMap = useMemo(() => {
@@ -383,6 +447,482 @@ export const PointsHistoryView: React.FC<PointsHistoryViewProps> = ({
     URL.revokeObjectURL(url);
   };
 
+  // Annual Awards History Aggregation (completely separate from Monthly LSIP ledger)
+  const annualHistoryRows: AnnualEmployeeHistory[] = useMemo(() => {
+    if (!isAnnualMode || !annualCycle) return [];
+    const res = results(annualCycle);
+    const byPerson = new Map<string, AnnualEmployeeHistory>();
+
+    const ensurePerson = (
+      key: string,
+      name: string,
+      code: string,
+      unit: string,
+      isExternal: boolean
+    ) => {
+      if (!byPerson.has(key)) {
+        const emp = code ? employeeMap.get(code.toUpperCase()) : undefined;
+        byPerson.set(key, {
+          key,
+          code: code || "Non-DB",
+          name: emp?.name || name,
+          unit: emp?.unitId || unit || "General",
+          email: emp?.email || "",
+          isExternal,
+          entries: [],
+          evaluationsCount: 0,
+          winsCount: 0,
+          totalPoints: 0,
+        });
+      }
+      return byPerson.get(key)!;
+    };
+
+    res.forEach((catRes) => {
+      const catWinners = catRes.winners || getTopWinners(catRes.ranked);
+      const winnerNomIds = new Set(catWinners.map((w) => w.nom.id));
+
+      catRes.ranked.forEach((rankedItem) => {
+        if (rankedItem.avg === null || rankedItem.count === 0) return;
+        const scoreVal = Math.round(rankedItem.avg * 10) / 10;
+        const isWinner = winnerNomIds.has(rankedItem.nom.id);
+
+        if (catRes.category.teamAward && rankedItem.teamMembers) {
+          const uniqMembers =
+            rankedItem.cftUniqueMembers || getCftUniqueParticipants(rankedItem.teamMembers);
+          uniqMembers.forEach((m) => {
+            const cleanCode = (m.code || "").trim().toUpperCase();
+            const personKey = cleanCode ? `code:${cleanCode}` : `ext:${m.name.trim().toLowerCase()}`;
+            const rec = ensurePerson(
+              personKey,
+              m.name,
+              cleanCode,
+              m.unit || rankedItem.nom.unit,
+              Boolean(m.isExternal || !cleanCode)
+            );
+            rec.entries.push({
+              categoryId: catRes.category.id,
+              categoryName: catRes.category.name,
+              slotLabel: rankedItem.projectName || "CFT Project",
+              projectName: rankedItem.projectName,
+              prize: catRes.category.prize,
+              score: scoreVal,
+              isWinner,
+            });
+          });
+        } else {
+          const cleanCode = (rankedItem.nom.code || "").trim().toUpperCase();
+          const personKey = cleanCode
+            ? `code:${cleanCode}`
+            : `ext:${rankedItem.nom.name.trim().toLowerCase()}`;
+          const rec = ensurePerson(
+            personKey,
+            rankedItem.nom.name,
+            cleanCode,
+            rankedItem.nom.unit,
+            !cleanCode
+          );
+          rec.entries.push({
+            categoryId: catRes.category.id,
+            categoryName: catRes.category.name,
+            slotLabel: catRes.slotLabel,
+            prize: catRes.category.prize,
+            score: scoreVal,
+            isWinner,
+          });
+        }
+      });
+    });
+
+    if (!onlyWithPoints) {
+      allEmployees.forEach((e) => {
+        const cleanCode = (e.code || "").trim().toUpperCase();
+        if (!cleanCode) return;
+        ensurePerson(`code:${cleanCode}`, e.name, cleanCode, e.unitId, false);
+      });
+    }
+
+    const q = search.trim().toLowerCase();
+    const out: AnnualEmployeeHistory[] = [];
+    byPerson.forEach((rec) => {
+      rec.evaluationsCount = rec.entries.length;
+      rec.winsCount = rec.entries.filter((e) => e.isWinner).length;
+      rec.totalPoints = Math.round(rec.entries.reduce((s, e) => s + e.score, 0) * 10) / 10;
+
+      if (onlyWithPoints && rec.evaluationsCount === 0) return;
+      if (unitFilter !== "all" && rec.unit !== unitFilter) return;
+      if (q) {
+        const unitName = (unitById(rec.unit)?.name || rec.unit).toLowerCase();
+        if (
+          !rec.name.toLowerCase().includes(q) &&
+          !rec.code.toLowerCase().includes(q) &&
+          !unitName.includes(q)
+        ) {
+          return;
+        }
+      }
+      out.push(rec);
+    });
+
+    return out.sort(
+      (a, b) => b.winsCount - a.winsCount || b.totalPoints - a.totalPoints
+    );
+  }, [isAnnualMode, annualCycle, employeeMap, onlyWithPoints, allEmployees, unitFilter, search]);
+
+  const annualStats = useMemo(() => {
+    const totalPoints = annualHistoryRows.reduce((s, r) => s + r.totalPoints, 0);
+    const totalWins = annualHistoryRows.reduce((s, r) => s + r.winsCount, 0);
+    return {
+      totalPoints: Math.round(totalPoints * 10) / 10,
+      evaluatedCount: annualHistoryRows.filter((r) => r.evaluationsCount > 0).length,
+      totalWins,
+    };
+  }, [annualHistoryRows]);
+
+  const exportAnnualHistoryCsv = () => {
+    const rows: string[][] = [
+      [
+        "Annual Cycle",
+        "Employee Code",
+        "Employee Name",
+        "Department / Unit",
+        "Work Email",
+        "Evaluated Awards",
+        "Wins",
+        "Total Annual Score",
+        "Awards Breakdown",
+      ],
+    ];
+    annualHistoryRows.forEach((r) => {
+      const unitName = unitById(r.unit)?.name || r.unit;
+      const breakdown = r.entries
+        .map(
+          (e) =>
+            `${e.categoryName}${e.slotLabel ? ` (${e.slotLabel})` : ""}: ${e.score.toFixed(1)} Pts${
+              e.isWinner ? ` [WINNER${e.prize ? ` · ${e.prize}` : ""}]` : ""
+            }`
+        )
+        .join(" | ");
+      rows.push([
+        `Annual ${selectedAnnualYear}`,
+        r.code,
+        `"${r.name.replace(/"/g, '""')}"`,
+        `"${unitName.replace(/"/g, '""')}"`,
+        r.email || "",
+        String(r.evaluationsCount),
+        String(r.winsCount),
+        r.totalPoints.toFixed(1),
+        `"${breakdown.replace(/"/g, '""')}"`,
+      ]);
+    });
+    const csv = rows.map((r) => r.join(",")).join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `Annual-Awards-History-${selectedAnnualYear}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  if (isAnnualMode) {
+    return (
+      <div className="space-y-6">
+        <Card className="p-6 bg-white border border-amber-200 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-500 text-amber-950 shadow-sm">
+                <Award size={24} />
+              </div>
+              <div>
+                <div className="flex items-center gap-2">
+                  <Label>Annual Awards Records</Label>
+                  <Pill tone="gold">Once a Year</Pill>
+                </div>
+                <h2 className="text-lg font-black tracking-tight text-blue-950">
+                  Annual Awards Points &amp; Winners History — {formatCycleLabel(`ANNUAL-${selectedAnnualYear}`)}
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Separate archive of Annual Award scores, Torch Bearer values, and CFT Project team honors (kept separate from Monthly LSIP points).
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              <select
+                value={selectedAnnualYear}
+                onChange={(e) => setSelectedAnnualYear(e.target.value)}
+                className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-950 outline-none cursor-pointer"
+              >
+                {annualYearsList.map((yr) => (
+                  <option key={yr} value={yr}>
+                    Annual {yr}
+                  </option>
+                ))}
+              </select>
+              <button
+                onClick={exportAnnualHistoryCsv}
+                className="inline-flex items-center gap-2 rounded-xl bg-[#0A2540] hover:bg-blue-900 text-white px-4 py-2.5 text-xs font-bold uppercase tracking-wider shadow-sm active:scale-95 transition-all cursor-pointer"
+              >
+                <Download size={14} className="text-amber-400" />
+                <span>Export Annual CSV</span>
+              </button>
+            </div>
+          </div>
+        </Card>
+
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+          <Card className="p-5 border border-blue-900/10 bg-white">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+              <TrendingUp size={14} className="text-blue-600" /> Annual Points
+            </span>
+            <p className="mt-2 text-2xl font-black text-blue-950">
+              {annualStats.totalPoints.toFixed(1)} <span className="text-xs font-semibold text-slate-500">pts</span>
+            </p>
+            <p className="text-[11px] text-slate-500 mt-1">Annual {selectedAnnualYear}</p>
+          </Card>
+
+          <Card className="p-5 border border-amber-200 bg-amber-50/50">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-amber-800 flex items-center gap-1.5">
+              <Trophy size={14} className="text-amber-600" /> Annual Wins
+            </span>
+            <p className="mt-2 text-2xl font-black text-amber-900">
+              {annualStats.totalWins} <span className="text-xs font-semibold text-amber-700">honors</span>
+            </p>
+            <p className="text-[11px] text-amber-800/80 mt-1">Includes CFT team members</p>
+          </Card>
+
+          <Card className="p-5 border border-blue-900/10 bg-white">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+              <Users size={14} className="text-blue-600" /> Evaluated Participants
+            </span>
+            <p className="mt-2 text-2xl font-black text-blue-950">{annualStats.evaluatedCount}</p>
+            <p className="text-[11px] text-slate-500 mt-1">Scored in Annual {selectedAnnualYear}</p>
+          </Card>
+
+          <Card className="p-5 border border-blue-900/10 bg-white">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+              <Calendar size={14} className="text-blue-600" /> Cycle Status
+            </span>
+            <p className="mt-2 text-sm font-extrabold text-blue-950 uppercase">
+              {annualCycle?.stage === "announced"
+                ? "Winners Declared"
+                : annualCycle?.stage || "Not Started"}
+            </p>
+            <p className="text-[11px] text-slate-500 mt-1">Annual {selectedAnnualYear} cycle</p>
+          </Card>
+        </div>
+
+        <Card className="p-5 bg-white border border-blue-900/10 shadow-xs space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="relative flex-1 min-w-[240px] max-w-md">
+              <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                placeholder="Search by Employee ID, Name, or Department..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 bg-white pl-9 pr-3.5 py-2 text-xs font-medium text-blue-950 outline-none focus:border-blue-700 shadow-2xs"
+              />
+            </div>
+
+            <select
+              value={unitFilter}
+              onChange={(e) => setUnitFilter(e.target.value)}
+              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-blue-950 outline-none cursor-pointer"
+            >
+              <option value="all">All Departments ({unitsList.length})</option>
+              {unitsList.map((u) => (
+                <option key={u} value={u}>
+                  {unitById(u)?.name || u}
+                </option>
+              ))}
+            </select>
+
+            <label className="flex items-center gap-2 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={onlyWithPoints}
+                onChange={(e) => setOnlyWithPoints(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-300 text-blue-900 focus:ring-blue-900 cursor-pointer"
+              />
+              <span className="text-xs font-semibold text-slate-700">
+                Show only evaluated ({annualHistoryRows.length})
+              </span>
+            </label>
+          </div>
+        </Card>
+
+        <Card className="p-0 border border-blue-900/10 shadow-xs bg-white overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-slate-200 bg-slate-100/70 text-[11px] font-extrabold uppercase tracking-wider text-slate-600">
+                <tr>
+                  <th className="px-4 py-3.5">Participant ID &amp; Name</th>
+                  <th className="px-4 py-3.5">Department</th>
+                  <th className="px-4 py-3.5 text-center">Evaluations</th>
+                  <th className="px-4 py-3.5 text-center">Wins</th>
+                  <th className="px-4 py-3.5 min-w-[260px]">Annual Award Scores</th>
+                  <th className="px-4 py-3.5 text-right">Total Score</th>
+                  <th className="px-4 py-3.5 text-center">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {annualHistoryRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="px-4 py-12 text-center text-slate-400">
+                      <Trophy size={32} className="mx-auto text-slate-300 mb-2" />
+                      <p className="font-semibold text-slate-600">
+                        No Annual evaluation scores recorded for {selectedAnnualYear} yet.
+                      </p>
+                    </td>
+                  </tr>
+                ) : (
+                  annualHistoryRows.map((r) => (
+                    <tr
+                      key={r.key}
+                      onClick={() => setSelectedAnnualEmp(r)}
+                      className="hover:bg-amber-50/40 transition cursor-pointer"
+                    >
+                      <td className="px-4 py-3">
+                        <div className="font-extrabold text-blue-950 flex items-center gap-1.5">
+                          <User size={13} className="text-amber-600 shrink-0" />
+                          <span>{r.name}</span>
+                        </div>
+                        <div className="font-mono text-[10px] text-slate-400 ml-5">{r.code}</div>
+                      </td>
+                      <td className="px-4 py-3 text-slate-700">
+                        <span className="inline-block px-2 py-0.5 rounded-md bg-slate-100 text-[11px] font-medium text-slate-700 border border-slate-200/80">
+                          {unitById(r.unit)?.name || r.unit}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-center">
+                        <span className="inline-flex items-center rounded-full bg-blue-100/70 text-blue-900 px-2 py-0.5 text-[11px] font-bold">
+                          {r.evaluationsCount}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-center">
+                        {r.winsCount > 0 ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 text-amber-900 px-2.5 py-0.5 text-[11px] font-extrabold border border-amber-300">
+                            🏆 {r.winsCount}
+                          </span>
+                        ) : (
+                          <span className="text-slate-300">—</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="flex flex-wrap gap-1 max-w-md">
+                          {r.entries.map((e, idx) => (
+                            <span
+                              key={idx}
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold border ${
+                                e.isWinner
+                                  ? "bg-amber-50 text-amber-900 border-amber-300"
+                                  : "bg-slate-100 text-slate-700 border-slate-200"
+                              }`}
+                            >
+                              <span>
+                                {e.categoryName}
+                                {e.slotLabel ? ` (${e.slotLabel})` : ""}:
+                              </span>
+                              <span className="font-mono">{e.score.toFixed(1)}</span>
+                              {e.isWinner && <span>🏆</span>}
+                            </span>
+                          ))}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono text-sm font-black text-blue-950">
+                        {r.totalPoints.toFixed(1)} <span className="text-[10px] font-normal text-slate-400">pts</span>
+                      </td>
+                      <td className="px-4 py-3 text-center">
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedAnnualEmp(r);
+                          }}
+                          className="p-1 rounded-lg hover:bg-amber-100 text-amber-800 transition"
+                          title="View Annual awards breakdown"
+                        >
+                          <ChevronRight size={16} />
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+
+        {selectedAnnualEmp && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+            <div className="w-full max-w-xl max-h-[90vh] flex flex-col bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
+              <div className="flex items-center justify-between px-6 py-4 bg-[#0A2540] text-white border-b border-white/10">
+                <div>
+                  <h3 className="font-extrabold text-base">{selectedAnnualEmp.name}</h3>
+                  <p className="text-xs text-sky-200/80 font-mono">
+                    {selectedAnnualEmp.code} · {unitById(selectedAnnualEmp.unit)?.name || selectedAnnualEmp.unit} · Annual {selectedAnnualYear}
+                  </p>
+                </div>
+                <button
+                  onClick={() => setSelectedAnnualEmp(null)}
+                  className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
+                >
+                  <X size={20} />
+                </button>
+              </div>
+              <div className="p-6 space-y-4 overflow-y-auto flex-1">
+                <div className="overflow-x-auto rounded-xl border border-slate-200">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-100 text-[11px] font-bold uppercase tracking-wider text-slate-600 border-b border-slate-200">
+                      <tr>
+                        <th className="px-3 py-2.5">Annual Award</th>
+                        <th className="px-3 py-2.5 text-right">Panel Score</th>
+                        <th className="px-3 py-2.5 text-center">Status / Prize</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {selectedAnnualEmp.entries.map((e, idx) => (
+                        <tr key={idx}>
+                          <td className="px-3 py-2.5">
+                            <div className="font-bold text-blue-950">{e.categoryName}</div>
+                            {e.slotLabel && (
+                              <div className="text-[11px] text-slate-500">{e.slotLabel}</div>
+                            )}
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono font-bold text-blue-950">
+                            {e.score.toFixed(1)} / 10
+                          </td>
+                          <td className="px-3 py-2.5 text-center">
+                            {e.isWinner ? (
+                              <span className="inline-flex items-center gap-1 rounded bg-amber-100 text-amber-900 px-2 py-0.5 text-[10px] font-extrabold border border-amber-300">
+                                🏆 Winner{e.prize ? ` (${e.prize})` : ""}
+                              </span>
+                            ) : (
+                              <span className="text-slate-400 text-[11px]">Evaluated</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+              <div className="px-6 py-3.5 bg-slate-50 border-t border-slate-200 flex justify-end">
+                <button
+                  onClick={() => setSelectedAnnualEmp(null)}
+                  className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
       {/* 1. Header Banner */}
@@ -394,11 +934,11 @@ export const PointsHistoryView: React.FC<PointsHistoryViewProps> = ({
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <Label>Annual Performance Records</Label>
+                <Label>Monthly Performance Records</Label>
                 <Pill tone="good">Permanent SQL History</Pill>
               </div>
               <h2 className="text-lg font-black tracking-tight text-blue-950">
-                Annual Points Ledger &amp; Performance History
+                Monthly Points Ledger &amp; LSIP Performance History
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
                 Audit archive of employee evaluation scores and 50% LSIP weightage points for year-end appraisals.
