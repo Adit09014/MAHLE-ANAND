@@ -116,6 +116,14 @@ export const ANNUAL_CATEGORIES: Category[] = [
     impactWatermark: "Team, safety, or business impact from these key incidences",
   },
   {
+    id: "best_oe_to_staff",
+    name: "Best OE to Staff (01 Jan 26 onwards)",
+    blurb: "Individual · Rs 15,000 — Goals achieved in new role | Key Deliverables & Business Impact.",
+    prize: "Rs 15,000",
+    citationWatermark: "Goals achieved in new role  |  Key deliverables & projects undertaken",
+    impactWatermark: "Key Deliverables & measurable Business Impact in new role",
+  },
+  {
     id: "best_project_cft",
     name: "Best Project – CFT",
     blurb: "Cross Functional Team · Rs 5,000 per person — Maximum 10 endorsed participants in 1 project; evaluated together as one team.",

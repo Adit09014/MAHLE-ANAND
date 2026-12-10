@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useMemo } from "react";
-import { Lock, Clock, Calendar, CheckCircle2, ShieldCheck, Eye, Sparkles, MessageSquare, Save, Check, FileText, Award, TrendingUp, ExternalLink, ChevronDown, ChevronUp, X, MapPin, Zap, RotateCcw, Users } from "lucide-react";
+import { Lock, Clock, Calendar, CheckCircle2, ShieldCheck, Eye, Sparkles, MessageSquare, Save, Check, FileText, Award, TrendingUp, ExternalLink, ChevronDown, ChevronUp, X, MapPin, Zap, RotateCcw, Users, AlertTriangle } from "lucide-react";
 import { unitById, CATEGORIES, ANNUAL_CATEGORIES, TORCH_BEARER_VALUES, MAX_ANNUAL_CFT_PARTICIPANTS, catById, getMaxCategoriesForUnit, STAGES, getDynamicUnits } from "../lib/constants";
 import { Cycle, Nomination } from "../lib/types";
 import { getCycleTimeline, getEffectiveEndDate, formatDatePretty, isHodEndorsementOpen, isAnnualCycle, formatCycleLabel, getNominationEndorseKey, getCftUniqueParticipants, getNominationAttachments } from "../lib/helpers";
@@ -118,7 +118,10 @@ export const HodView: React.FC<HodViewProps> = ({
   ) || unitId;
   const picks = (cycle.endorsed || {})[matchedKey] || {};
   const usedCats = Object.keys(picks).filter((c) => picks[c]);
-  const maxCategories = isAnnual ? 99 : getMaxCategoriesForUnit(unitId);
+  const maxCategories = getMaxCategoriesForUnit(unitId);
+
+  const isNomEndorsed = (nom: Nomination) =>
+    isAnnual ? Object.values(picks).includes(nom.id) : picks[nom.category] === nom.id;
 
   // Global endorsed nominations & unique participant counts per CFT project across ALL units (max 10 participants per project)
   const cftEndorsedNomsByProject = useMemo(() => {
@@ -157,31 +160,54 @@ export const HodView: React.FC<HodViewProps> = ({
   const dynamicUnits = useMemo(() => getDynamicUnits(allEmployees), [allEmployees]);
 
   const unendorsedEligibleCategories = useMemo(() => {
+    if (isAnnual) return [];
     return activeCategories.filter((cat) => {
-      if (isAnnual && (cat.id === "torchbearer" || cat.teamAward)) return false;
       if (picks[cat.id]) return false;
       const pool = mine.filter((n) => n.category === cat.id);
       return pool.length > 0;
     });
   }, [activeCategories, isAnnual, picks, mine]);
 
+  const unendorsedAnnualNominations = useMemo(() => {
+    if (!isAnnual) return [];
+    const endorsedValues = new Set(Object.values(picks).filter(Boolean));
+    return mine.filter((n) => !endorsedValues.has(n.id));
+  }, [isAnnual, picks, mine]);
+
   const remainingQuota = Math.max(0, maxCategories - usedCats.length);
 
   const handleEndorseAllEligible = () => {
     if (isReadOnly || !open) return;
     const next = { ...picks };
-    let currentUsed = Object.keys(next).filter((c) => next[c]).length;
 
-    activeCategories.forEach((cat) => {
-      if (isAnnual && (cat.id === "torchbearer" || cat.teamAward)) return;
-      if (currentUsed >= maxCategories) return;
-      if (next[cat.id]) return;
-      const pool = mine.filter((n) => n.category === cat.id);
-      if (pool.length > 0) {
-        next[cat.id] = pool[0].id;
-        currentUsed++;
-      }
-    });
+    if (isAnnual) {
+      const runningProjNoms: Record<string, Nomination[]> = {};
+      Object.entries(cftEndorsedNomsByProject).forEach(([k, noms]) => {
+        runningProjNoms[k] = [...noms];
+      });
+      unendorsedAnnualNominations.forEach((nom) => {
+        if (nom.category === "best_project_cft") {
+          const projKey = (nom.projectName || "").trim().toLowerCase();
+          const current = projKey ? (runningProjNoms[projKey] || []) : [];
+          if (projKey && getCftUniqueParticipants([...current, nom]).length > MAX_ANNUAL_CFT_PARTICIPANTS) {
+            return;
+          }
+          if (projKey) runningProjNoms[projKey] = [...current, nom];
+        }
+        next[getNominationEndorseKey(nom, true)] = nom.id;
+      });
+    } else {
+      let currentUsed = Object.keys(next).filter((c) => next[c]).length;
+      activeCategories.forEach((cat) => {
+        if (currentUsed >= maxCategories) return;
+        if (next[cat.id]) return;
+        const pool = mine.filter((n) => n.category === cat.id);
+        if (pool.length > 0) {
+          next[cat.id] = pool[0].id;
+          currentUsed++;
+        }
+      });
+    }
 
     commit({
       ...cycle,
@@ -189,9 +215,7 @@ export const HodView: React.FC<HodViewProps> = ({
     });
   };
 
-  const handleWithdrawAll = () => {
-    if (isReadOnly || !open) return;
-    if (!window.confirm(`Withdraw all endorsements for ${unit?.name || unitId}?`)) return;
+  const executeWithdrawAll = () => {
     const next: Record<string, string> = {};
     Object.keys(picks).forEach((catId) => {
       next[catId] = "";
@@ -202,6 +226,32 @@ export const HodView: React.FC<HodViewProps> = ({
     });
   };
 
+  const handleWithdrawAll = () => {
+    if (isReadOnly || !open) return;
+    if (isAnnual) {
+      setAnnualAlert(null);
+      setShowWithdrawAllConfirm(true);
+      return;
+    }
+    if (!window.confirm(`Withdraw all endorsements for ${unit?.name || unitId}?`)) return;
+    executeWithdrawAll();
+  };
+
+  const handleConfirmAnnualWithdrawAll = () => {
+    if (!isAnnual || isReadOnly || !open) {
+      setShowWithdrawAllConfirm(false);
+      return;
+    }
+    executeWithdrawAll();
+    setShowWithdrawAllConfirm(false);
+    setAnnualAlert({
+      tone: "info",
+      text: `All Annual endorsements for ${unit?.name || unitId} have been withdrawn.`,
+    });
+  };
+
+  const [showWithdrawAllConfirm, setShowWithdrawAllConfirm] = useState(false);
+  const [annualAlert, setAnnualAlert] = useState<{ tone: "info" | "warn"; text: string } | null>(null);
   const [commentDrafts, setCommentDrafts] = useState<Record<string, string>>({});
   const [savedStatus, setSavedStatus] = useState<Record<string, boolean>>({});
   const [savingId, setSavingId] = useState<string | null>(null);
@@ -240,21 +290,36 @@ export const HodView: React.FC<HodViewProps> = ({
     if (isReadOnly || !open) return;
     const slotKey = getNominationEndorseKey(nom, isAnnual);
     const next = { ...picks };
-    if (next[slotKey] === nom.id) {
-      next[slotKey] = ""; // Explicit withdrawal signal for server merge
+    const currentlyEndorsed = isAnnual
+      ? Object.values(next).includes(nom.id)
+      : next[slotKey] === nom.id;
+
+    if (currentlyEndorsed) {
+      if (isAnnual) {
+        Object.keys(next).forEach((k) => {
+          if (next[k] === nom.id) next[k] = "";
+        });
+      } else {
+        next[slotKey] = ""; // Explicit withdrawal signal for server merge
+      }
     } else {
-      if (isAnnual && nom.category === "best_project_cft") {
-        const projKey = (nom.projectName || "").trim().toLowerCase();
-        const existingNoms = projKey ? (cftEndorsedNomsByProject[projKey] || []) : [];
-        const nextUniqueCount = getCftUniqueParticipants([...existingNoms, nom]).length;
-        if (nextUniqueCount > MAX_ANNUAL_CFT_PARTICIPANTS) {
-          alert(`Endorsing this entry brings CFT project "${nom.projectName}" to ${nextUniqueCount} participants, exceeding the maximum ${MAX_ANNUAL_CFT_PARTICIPANTS}.`);
-          return;
+      if (isAnnual) {
+        if (nom.category === "best_project_cft") {
+          const projKey = (nom.projectName || "").trim().toLowerCase();
+          const existingNoms = projKey ? (cftEndorsedNomsByProject[projKey] || []) : [];
+          const nextUniqueCount = getCftUniqueParticipants([...existingNoms, nom]).length;
+          if (nextUniqueCount > MAX_ANNUAL_CFT_PARTICIPANTS) {
+            setAnnualAlert({
+              tone: "warn",
+              text: `Endorsing this entry brings CFT project "${nom.projectName}" to ${nextUniqueCount} participants, exceeding the maximum ${MAX_ANNUAL_CFT_PARTICIPANTS}.`,
+            });
+            return;
+          }
         }
       } else if (!next[slotKey] && usedCats.length >= maxCategories) {
         return;
       }
-      next[slotKey] = nom.id; // Enforces 1 employee per category/slot
+      next[slotKey] = nom.id;
     }
     const currentDraft = commentDrafts[nom.id];
     const nextNoms = (cycle.nominations || []).map((n) =>
@@ -333,7 +398,7 @@ export const HodView: React.FC<HodViewProps> = ({
                 const uEndorsedCount = Object.keys(uPicks).filter((c) => uPicks[c]).length;
                 const uMax = getMaxCategoriesForUnit(u.id);
                 const isSelected = (unitId || "").toLowerCase() === u.id.toLowerCase();
-                const isFull = uEndorsedCount >= uMax;
+                const isFull = !isAnnual && uEndorsedCount >= uMax;
 
                 return (
                   <button
@@ -343,7 +408,7 @@ export const HodView: React.FC<HodViewProps> = ({
                     className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold transition shadow-2xs cursor-pointer ${
                       isSelected
                         ? "bg-amber-600 text-white shadow-xs ring-2 ring-amber-600/40"
-                        : isFull
+                        : isFull || (isAnnual && uEndorsedCount > 0)
                         ? "bg-emerald-100 text-emerald-900 border border-emerald-300 hover:bg-emerald-200"
                         : uEndorsedCount > 0
                         ? "bg-amber-100 text-amber-900 border border-amber-300 hover:bg-amber-200"
@@ -355,12 +420,12 @@ export const HodView: React.FC<HodViewProps> = ({
                       className={`text-[10px] font-mono px-1 py-0.2 rounded ${
                         isSelected
                           ? "bg-amber-700 text-amber-100"
-                          : isFull
+                          : isFull || (isAnnual && uEndorsedCount > 0)
                           ? "bg-emerald-200 text-emerald-900"
                           : "bg-black/5 text-slate-600"
                       }`}
                     >
-                      {uEndorsedCount}/{uMax}
+                      {isAnnual ? uEndorsedCount : `${uEndorsedCount}/${uMax}`}
                     </span>
                   </button>
                 );
@@ -426,12 +491,12 @@ export const HodView: React.FC<HodViewProps> = ({
           <div className="space-y-1">
             <h4 className="font-bold text-blue-950 text-sm tracking-tight flex items-center gap-2">
               {isAnnual
-                ? "Annual HOD Endorsement Policy (1 per Award · CFT Max 10 per Project)"
+                ? "Annual HOD Endorsement Policy (Unlimited Endorsements · CFT Max 10 per Project)"
                 : `HOD Endorsement & Selection Policy (${unit?.kind === "Plant" ? "Plant Policy — Max 4 Entries" : "Function Policy — Max 2 Entries"})`}
             </h4>
             <p className="text-blue-900/80 leading-relaxed">
               {isAnnual
-                ? "Review annual nominations from your unit. Endorse 1 candidate per individual award (and 1 per Torch Bearer Value), plus eligible CFT project participants (max 10 participants per project across the company)."
+                ? "Review annual nominations from your unit. You can endorse unlimited eligible candidates across all Annual categories (CFT projects remain capped at 10 participants per project across the company)."
                 : (
                   <>
                     Each HOD reviews entries from their {unit?.kind === "Plant" ? "plant" : "department"} and forwards <strong>one employee per category</strong>, for a <strong>maximum of {maxCategories} categories</strong> that month.
@@ -439,12 +504,25 @@ export const HodView: React.FC<HodViewProps> = ({
                 )}
             </p>
             <div className="pt-1 flex flex-wrap items-center gap-2 font-mono text-[11px]">
-              <span className="rounded-md bg-blue-900/10 px-2 py-0.5 font-semibold text-blue-900 border border-blue-900/15">
-                Rule 1: Max 1 Employee Per Category
-              </span>
-              <span className="rounded-md bg-blue-900/10 px-2 py-0.5 font-semibold text-blue-900 border border-blue-900/15">
-                Rule 2: Max {maxCategories} Categories Per Month ({usedCats.length}/{maxCategories} Used)
-              </span>
+              {isAnnual ? (
+                <>
+                  <span className="rounded-md bg-blue-900/10 px-2 py-0.5 font-semibold text-blue-900 border border-blue-900/15">
+                    Rule 1: Unlimited Endorsements Per Category
+                  </span>
+                  <span className="rounded-md bg-blue-900/10 px-2 py-0.5 font-semibold text-blue-900 border border-blue-900/15">
+                    Rule 2: No Category Cap ({usedCats.length} Endorsed)
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span className="rounded-md bg-blue-900/10 px-2 py-0.5 font-semibold text-blue-900 border border-blue-900/15">
+                    Rule 1: Max 1 Employee Per Category
+                  </span>
+                  <span className="rounded-md bg-blue-900/10 px-2 py-0.5 font-semibold text-blue-900 border border-blue-900/15">
+                    Rule 2: Max {maxCategories} Categories Per Month ({usedCats.length}/{maxCategories} Used)
+                  </span>
+                </>
+              )}
             </div>
           </div>
         </div>
@@ -467,12 +545,14 @@ export const HodView: React.FC<HodViewProps> = ({
 
         <div className="flex flex-wrap items-center gap-6">
           <div>
-            <Label>Categories used</Label>
+            <Label>{isAnnual ? "Total Endorsed" : "Categories used"}</Label>
             <p className="font-mono text-2xl leading-none tabular-nums font-extrabold text-blue-950">
               {usedCats.length}
-              <span className="text-base text-blue-900/35 font-normal">
-                /{maxCategories}
-              </span>
+              {!isAnnual && (
+                <span className="text-base text-blue-900/35 font-normal">
+                  /{maxCategories}
+                </span>
+              )}
             </p>
           </div>
           <div>
@@ -485,16 +565,30 @@ export const HodView: React.FC<HodViewProps> = ({
           {/* Quick Endorse All / Withdraw All buttons for Admin / HOD */}
           {!isReadOnly && open && (
             <div className="flex items-center gap-2 pl-2 border-l border-slate-200">
-              {unendorsedEligibleCategories.length > 0 && remainingQuota > 0 && (
-                <button
-                  type="button"
-                  onClick={handleEndorseAllEligible}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-blue-900 hover:bg-blue-800 text-white px-3 py-2 text-xs font-bold transition shadow-xs cursor-pointer active:scale-95"
-                  title="Endorse the first nominee in each unendorsed category up to maximum quota"
-                >
-                  <Zap size={13} className="text-amber-400" />
-                  <span>Endorse Eligible ({Math.min(unendorsedEligibleCategories.length, remainingQuota)})</span>
-                </button>
+              {isAnnual ? (
+                unendorsedAnnualNominations.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleEndorseAllEligible}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-blue-900 hover:bg-blue-800 text-white px-3 py-2 text-xs font-bold transition shadow-xs cursor-pointer active:scale-95"
+                    title="Endorse all unendorsed Annual nominations in this unit"
+                  >
+                    <Zap size={13} className="text-amber-400" />
+                    <span>Endorse All ({unendorsedAnnualNominations.length})</span>
+                  </button>
+                )
+              ) : (
+                unendorsedEligibleCategories.length > 0 && remainingQuota > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleEndorseAllEligible}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-blue-900 hover:bg-blue-800 text-white px-3 py-2 text-xs font-bold transition shadow-xs cursor-pointer active:scale-95"
+                    title="Endorse the first nominee in each unendorsed category up to maximum quota"
+                  >
+                    <Zap size={13} className="text-amber-400" />
+                    <span>Endorse Eligible ({Math.min(unendorsedEligibleCategories.length, remainingQuota)})</span>
+                  </button>
+                )
               )}
               {usedCats.length > 0 && (
                 <button
@@ -511,6 +605,67 @@ export const HodView: React.FC<HodViewProps> = ({
           )}
         </div>
       </Card>
+
+      {/* Annual On-Screen Confirmation & Alert Banners (no browser pop-up alerts) */}
+      {isAnnual && showWithdrawAllConfirm && !isReadOnly && open && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs text-rose-950 shadow-sm"
+        >
+          <div className="flex items-center gap-2.5">
+            <AlertTriangle size={16} className="text-rose-600 shrink-0" />
+            <span>
+              <strong>Confirm Withdraw All:</strong> Withdraw all Annual endorsements for{" "}
+              <strong>{unit?.name || unitId}</strong>?
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowWithdrawAllConfirm(false)}
+              className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100 transition cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleConfirmAnnualWithdrawAll}
+              className="inline-flex items-center gap-1 rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-700 transition shadow-xs cursor-pointer"
+            >
+              <RotateCcw size={12} />
+              <span>Yes, Withdraw All</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {isAnnual && annualAlert && (
+        <div
+          role="alert"
+          className={`flex items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-xs font-semibold shadow-sm ${
+            annualAlert.tone === "warn"
+              ? "border-amber-300 bg-amber-50 text-amber-950"
+              : "border-emerald-300 bg-emerald-50 text-emerald-950"
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {annualAlert.tone === "warn" ? (
+              <AlertTriangle size={15} className="text-amber-600 shrink-0" />
+            ) : (
+              <CheckCircle2 size={15} className="text-emerald-600 shrink-0" />
+            )}
+            <span>{annualAlert.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setAnnualAlert(null)}
+            className="rounded-lg p-1 hover:bg-black/5 text-current cursor-pointer"
+            title="Dismiss alert"
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
 
       {/* Timeline & Extension Banner */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded bg-blue-900/5 px-4 py-3 text-xs text-blue-950 font-medium">
@@ -557,7 +712,8 @@ export const HodView: React.FC<HodViewProps> = ({
         ];
       }).map(({ cat, subLabel, slotKey, pool }) => {
         if (!pool.length) return null;
-        const chosen = isAnnual && cat.teamAward ? null : picks[slotKey];
+        const endorsedInGroupCount = pool.filter((n) => isNomEndorsed(n)).length;
+        const chosen = !isAnnual ? picks[slotKey] : null;
         const blocked = !isAnnual && !chosen && usedCats.length >= maxCategories;
         const groupKey = subLabel ? `${cat.id}-${subLabel}` : cat.id;
         return (
@@ -566,13 +722,14 @@ export const HodView: React.FC<HodViewProps> = ({
               <h3 className="text-sm font-semibold tracking-tight">
                 {cat.name}{subLabel ? ` — ${subLabel}` : ""}
               </h3>
-              {chosen && <Pill tone="good">Endorsed</Pill>}
+              {isAnnual
+                ? endorsedInGroupCount > 0 && <Pill tone="good">{endorsedInGroupCount} Endorsed</Pill>
+                : chosen && <Pill tone="good">Endorsed</Pill>}
               {blocked && <Pill tone="warn">Category limit reached</Pill>}
             </div>
             <div className="grid gap-4 md:grid-cols-2">
               {pool.map((n) => {
-                const nomSlotKey = getNominationEndorseKey(n, isAnnual);
-                const isPick = picks[nomSlotKey] === n.id;
+                const isPick = isNomEndorsed(n);
                 const projKey = (n.projectName || "").trim().toLowerCase();
                 const projEndorsedCount = projKey ? (cftEndorsedCountByProject[projKey] || 0) : 0;
                 const cftBlocked = isAnnual && cat.teamAward && !isPick && projEndorsedCount >= MAX_ANNUAL_CFT_PARTICIPANTS;
@@ -892,7 +1049,7 @@ export const HodView: React.FC<HodViewProps> = ({
                     Employee ID: <strong>{selectedNomination.code}</strong>
                   </p>
                 </div>
-                {picks[getNominationEndorseKey(selectedNomination, isAnnual)] === selectedNomination.id ? (
+                {isNomEndorsed(selectedNomination) ? (
                   <Pill tone="good"><CheckCircle2 size={11} className="inline mr-1" /> Endorsed</Pill>
                 ) : (
                   <Pill tone="muted">Candidate Nominee</Pill>
@@ -1013,13 +1170,13 @@ export const HodView: React.FC<HodViewProps> = ({
 
               {!isReadOnly && (
                 <Button
-                  tone={picks[getNominationEndorseKey(selectedNomination, isAnnual)] === selectedNomination.id ? "danger" : "solid"}
+                  tone={isNomEndorsed(selectedNomination) ? "danger" : "solid"}
                   onClick={() => {
                     toggle(selectedNomination);
                   }}
-                  disabled={!open || (!isAnnual && !picks[getNominationEndorseKey(selectedNomination, isAnnual)] && usedCats.length >= maxCategories)}
+                  disabled={!open || (!isAnnual && !isNomEndorsed(selectedNomination) && usedCats.length >= maxCategories)}
                 >
-                  {picks[getNominationEndorseKey(selectedNomination, isAnnual)] === selectedNomination.id ? "Withdraw endorsement" : "Endorse this candidate"}
+                  {isNomEndorsed(selectedNomination) ? "Withdraw endorsement" : "Endorse this candidate"}
                 </Button>
               )}
             </div>

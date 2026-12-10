@@ -69,13 +69,8 @@ export function getCftUniqueParticipants(nominations: Nomination[]): CftTeamMemb
 
 export function getNominationEndorseKey(nom: Nomination, annual: boolean): string {
   if (!annual) return nom.category;
-  if (nom.category === "torchbearer") {
-    return `torchbearer::${nom.torchBearerValue || ""}`;
-  }
-  if (nom.category === "best_project_cft") {
-    return `best_project_cft::${nom.id}`;
-  }
-  return nom.category;
+  // In Annual mode, every nomination gets a unique key so HODs can endorse unlimited candidates across any category
+  return `${nom.category}::${nom.id}`;
 }
 
 export function getDefaultTimeline(month: string): CycleTimeline {

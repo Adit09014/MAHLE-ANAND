@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useMemo } from "react";
-import { Lock, Clock, Calendar, CheckCircle2, ShieldAlert, FileText, Check, Edit3, X, MessageSquare, Upload, Image as ImageIcon, Eye, Users, Sparkles, UserPlus, Trophy } from "lucide-react";
+import { Lock, Clock, Calendar, CheckCircle2, ShieldAlert, FileText, Check, Edit3, X, MessageSquare, Upload, Image as ImageIcon, Eye, Users, Sparkles, UserPlus, Trophy, Trash2, AlertTriangle } from "lucide-react";
 import { UNITS, CATEGORIES, ANNUAL_CATEGORIES, TORCH_BEARER_VALUES, MAX_ANNUAL_CFT_PARTICIPANTS, catById, unitById } from "../lib/constants";
 import { AuthUser, Cycle, CycleType, Nomination, CftTeamMember, ProofAttachmentRef } from "../lib/types";
 import { getCycleTimeline, getEffectiveEndDate, formatDatePretty, isNominationOpen, formatCycleLabel, isAnnualCycle, getCftUniqueParticipants, getNominationAttachments } from "../lib/helpers";
@@ -146,6 +146,8 @@ export const NominateView: React.FC<NominateViewProps> = ({
   });
 
   const [editingNomId, setEditingNomId] = useState<string | null>(null);
+  const [deleteTargetNom, setDeleteTargetNom] = useState<Nomination | null>(null);
+  const [isDeletingNom, setIsDeletingNom] = useState(false);
   const [msg, setMsg] = useState<{ bad: boolean; text: string } | null>(null);
   const [uploadingProof, setUploadingProof] = useState(false);
   const [viewProofNom, setViewProofNom] = useState<Nomination | null>(null);
@@ -249,8 +251,9 @@ export const NominateView: React.FC<NominateViewProps> = ({
     if (!cycle.nominations) return [];
     return cycle.nominations.filter(
       (n) =>
-        (userCode && n.code.toUpperCase() === userCode) ||
-        (userName && n.name.toLowerCase().trim() === userName)
+        !n._deleted &&
+        ((userCode && n.code.toUpperCase() === userCode) ||
+          (userName && n.name.toLowerCase().trim() === userName))
     );
   }, [cycle, userCode, userName]);
 
@@ -258,6 +261,7 @@ export const NominateView: React.FC<NominateViewProps> = ({
   const addedCftNominations = useMemo(() => {
     if (!isAnnual || !cycle.nominations) return [];
     return cycle.nominations.filter((n) => {
+      if (n._deleted) return false;
       if (n.category !== "best_project_cft") return false;
       const isOwn =
         (userCode && n.code.toUpperCase() === userCode) ||
@@ -439,6 +443,80 @@ export const NominateView: React.FC<NominateViewProps> = ({
       removedAttachmentIds: [],
     }));
     setMsg(null);
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTargetNom || isDeletingNom) return;
+    if (!open) {
+      setDeleteTargetNom(null);
+      setMsg({ bad: true, text: "Nominations can only be deleted while the nomination window is open." });
+      return;
+    }
+
+    setIsDeletingNom(true);
+    try {
+      // Remove any Annual proof attachments linked to this nomination
+      if (isAnnual) {
+        const atts = getNominationAttachments(deleteTargetNom);
+        for (const att of atts) {
+          if (att.attachmentId) {
+            try {
+              await deleteAnnualAttachment(att.attachmentId);
+            } catch {
+              /* ignore attachment cleanup errors so nomination deletion still completes */
+            }
+          }
+        }
+      }
+
+      if (editingNomId === deleteTargetNom.id) {
+        handleCancelEdit();
+      }
+
+      const nextNoms = [
+        ...cycle.nominations.filter((n) => n.id !== deleteTargetNom.id),
+        { ...deleteTargetNom, _deleted: true },
+      ];
+
+      // Clear any endorsement reference to this nomination if present
+      let nextEndorsed = cycle.endorsed;
+      if (cycle.endorsed) {
+        let touched = false;
+        const cleanedEndorsed: Record<string, Record<string, string>> = { ...cycle.endorsed };
+        Object.keys(cleanedEndorsed).forEach((uId) => {
+          const picks = cleanedEndorsed[uId];
+          if (!picks) return;
+          const updatedPicks = { ...picks };
+          let unitTouched = false;
+          Object.keys(updatedPicks).forEach((slotKey) => {
+            if (updatedPicks[slotKey] === deleteTargetNom.id) {
+              updatedPicks[slotKey] = "";
+              unitTouched = true;
+              touched = true;
+            }
+          });
+          if (unitTouched) {
+            cleanedEndorsed[uId] = updatedPicks;
+          }
+        });
+        if (touched) nextEndorsed = cleanedEndorsed;
+      }
+
+      await Promise.resolve(commit({ ...cycle, nominations: nextNoms, endorsed: nextEndorsed }));
+      const catName = catById(deleteTargetNom.category)?.name || deleteTargetNom.category;
+      setMsg({
+        bad: false,
+        text: `Self-nomination under ${catName} has been deleted.`,
+      });
+      setDeleteTargetNom(null);
+    } catch {
+      setMsg({
+        bad: true,
+        text: "Failed to delete nomination. Please try again.",
+      });
+    } finally {
+      setIsDeletingNom(false);
+    }
   };
 
   const handleProofFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1508,15 +1586,26 @@ export const NominateView: React.FC<NominateViewProps> = ({
                           </button>
                         )}
                         {isOwner && open && (
-                          <button
-                            type="button"
-                            onClick={() => handleStartEdit(n)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 shadow-2xs hover:bg-slate-50 hover:border-blue-900/20"
-                            title="Edit nomination details"
-                          >
-                            <Edit3 size={12} className="text-blue-700" />
-                            <span>Edit Nomination</span>
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleStartEdit(n)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 shadow-2xs hover:bg-slate-50 hover:border-blue-900/20 cursor-pointer"
+                              title="Edit nomination details"
+                            >
+                              <Edit3 size={12} className="text-blue-700" />
+                              <span>Edit Nomination</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeleteTargetNom(n)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-700 shadow-2xs hover:bg-rose-100 hover:border-rose-300 cursor-pointer"
+                              title="Delete nomination"
+                            >
+                              <Trash2 size={12} className="text-rose-600" />
+                              <span>Delete</span>
+                            </button>
+                          </>
                         )}
                         {isEndorsed ? (
                           <Pill tone="good">
@@ -1602,6 +1691,55 @@ export const NominateView: React.FC<NominateViewProps> = ({
         candidateName={viewProofNom?.name}
         onClose={() => setViewProofNom(null)}
       />
+
+      {deleteTargetNom && open && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/55 backdrop-blur-xs p-4">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl text-blue-950 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-rose-100 text-rose-600">
+                <AlertTriangle size={20} />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-sm font-bold text-blue-950">
+                  Confirm Nomination Deletion
+                </h3>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Are you sure you want to delete your nomination under{" "}
+                  <strong className="text-blue-950">
+                    {catById(deleteTargetNom.category)?.name || deleteTargetNom.category}
+                  </strong>
+                  {deleteTargetNom.torchBearerValue ? ` (${deleteTargetNom.torchBearerValue})` : ""}
+                  {deleteTargetNom.projectName ? ` — Project: ${deleteTargetNom.projectName}` : ""}
+                  ?
+                </p>
+                <p className="text-[11px] text-rose-700 bg-rose-50 border border-rose-200/70 rounded-lg px-2.5 py-1.5 mt-2">
+                  This action cannot be undone. You can still submit a new nomination while the window remains open.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                disabled={isDeletingNom}
+                onClick={() => setDeleteTargetNom(null)}
+                className="rounded-xl bg-slate-100 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-200 disabled:opacity-50 transition cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isDeletingNom}
+                onClick={handleConfirmDelete}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-rose-700 disabled:opacity-50 transition cursor-pointer"
+              >
+                <Trash2 size={13} />
+                <span>{isDeletingNom ? "Deleting..." : "Yes, Delete Nomination"}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
