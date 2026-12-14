@@ -471,7 +471,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </span>
             </div>
             <div className="mt-3 flex items-center justify-between text-xs text-blue-900/60 font-medium">
-              <span>All 14 Units Submissions</span>
+              <span>All {activeUnits.length} Units Submissions</span>
               <span className="font-semibold text-indigo-600">
                 Active Month ({cycle.month})
               </span>
@@ -784,7 +784,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     Department-Wise Applied Employee List
                   </h3>
                   <p className="text-xs text-blue-900/60">
-                    Employee submission counts and HOD endorsement status across all 14 units.
+                    Employee submission counts and HOD endorsement status across all {activeUnits.length} units.
                   </p>
                 </div>
               </div>

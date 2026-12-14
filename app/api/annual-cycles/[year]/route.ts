@@ -4,6 +4,8 @@ import { Cycle, Nomination } from "@/lib/types";
 import { getDefaultTimeline, getCftUniqueParticipants } from "@/lib/helpers";
 import { MAX_ANNUAL_CFT_PARTICIPANTS } from "@/lib/constants";
 
+export const dynamic = "force-dynamic";
+
 export async function GET(
   _request: Request,
   { params }: { params: Promise<{ year: string }> }
@@ -24,7 +26,10 @@ export async function GET(
     }
 
     const cycleData: Cycle = JSON.parse(result.recordset[0].DataJSON);
-    return NextResponse.json({ found: true, cycle: { ...cycleData, cycleType: "annual" } });
+    return NextResponse.json(
+      { found: true, cycle: { ...cycleData, cycleType: "annual" } },
+      { headers: { "Cache-Control": "no-store" } }
+    );
   } catch (error) {
     console.error("[GET /api/annual-cycles/[year]]", error);
     return NextResponse.json(
@@ -105,15 +110,24 @@ export async function POST(
     });
     const mergedNominations = Array.from(nomMap.values());
 
-    // 4. Validate CFT members (no HOD/Admin allowed) and max 10 unique participants per endorsed project
+    // 4. Validate CFT members (no HOD/Admin allowed) on newly added/modified CFT nominations,
+    //    and enforce max 10 unique participants per endorsed CFT project
+    const existingById = new Map<string, Nomination>();
+    (existing.nominations || []).forEach((n) => existingById.set(n.id, n));
+
     const cftMemberCodes = new Set<string>();
     mergedNominations.forEach((n) => {
       if (n.category === "best_project_cft") {
-        (n.cftMembers || []).forEach((m) => {
-          if (m.code && m.code.trim()) {
-            cftMemberCodes.add(m.code.trim().toUpperCase());
-          }
-        });
+        const prev = existingById.get(n.id);
+        const prevSig = JSON.stringify(prev?.cftMembers || []);
+        const nextSig = JSON.stringify(n.cftMembers || []);
+        if (!prev || prevSig !== nextSig) {
+          (n.cftMembers || []).forEach((m) => {
+            if (m.code && m.code.trim()) {
+              cftMemberCodes.add(m.code.trim().toUpperCase());
+            }
+          });
+        }
       }
     });
 

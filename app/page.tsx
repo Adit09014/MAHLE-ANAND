@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { useRouter } from "next/navigation";
 import {
   LayoutDashboard,
@@ -89,6 +89,9 @@ export default function RRAdmin() {
   const [modeByTab, setModeByTab] = useState<Partial<Record<TabId, CycleType | null>>>({});
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
+  const annualMutationEpochRef = useRef(0);
+  const annualCommitsInFlightRef = useRef(0);
+  const annualCommitQueueRef = useRef<Promise<void>>(Promise.resolve());
   const [role, setRole] = useState<TabId>("dashboard");
   const [asUnit, setAsUnit] = useState("HR");
   const [asJudge, setAsJudge] = useState("j1");
@@ -158,8 +161,12 @@ export default function RRAdmin() {
   }, []);
 
   const refresh = useCallback(async (m: string, silent = false) => {
-    if (!silent) setLoading(true);
-    setErr(null);
+    if (silent && annualCommitsInFlightRef.current > 0) return;
+    const refreshStartEpoch = annualMutationEpochRef.current;
+    if (!silent) {
+      setLoading(true);
+      setErr(null);
+    }
     try {
       const [c, p, b, statuses, annData] = await Promise.all([
         loadCycle(m),
@@ -178,14 +185,16 @@ export default function RRAdmin() {
         hrKey !== globalKey ? loadAnnualCycle(hrKey) : Promise.resolve(null),
       ]);
 
-      setActiveAnnualYear(resolvedActiveYear);
       setCycle(c);
-      setAnnualCycle(ac);
-      setHrAnnualCycle(hrAc || ac);
       setPoints(p);
       setBrand(b);
       setCycleStatuses(statuses);
-      setAnnualStatuses(annData.cycles);
+      if (annualCommitsInFlightRef.current === 0 && annualMutationEpochRef.current === refreshStartEpoch) {
+        setActiveAnnualYear(resolvedActiveYear);
+        setAnnualCycle(ac);
+        setHrAnnualCycle(hrAc || ac);
+        setAnnualStatuses(annData.cycles);
+      }
     } catch (e) {
       if (!silent) setErr("Couldn't reach shared storage. Try refreshing the cycle.");
     }
@@ -253,7 +262,7 @@ export default function RRAdmin() {
 
   // Auto-stage for Annual cycle
   useEffect(() => {
-    if (loading) return;
+    if (loading || annualCommitsInFlightRef.current > 0) return;
     const autoAnnualStage = getAutoStageFromTimeline(annualCycle);
     if (autoAnnualStage && autoAnnualStage !== annualCycle.stage) {
       commit({ ...annualCycle, stage: autoAnnualStage });
@@ -334,31 +343,40 @@ export default function RRAdmin() {
   const commit = async (next: Cycle) => {
     const annual = isAnnualCycle(next);
     if (annual) {
+      const myEpoch = ++annualMutationEpochRef.current;
+      annualCommitsInFlightRef.current += 1;
       if (next.month === annualKey) setAnnualCycle(next);
       if (next.month === hrAnnualKey) setHrAnnualCycle(next);
-      try {
-        const fresh = await loadAnnualCycle(next.month);
-        const merged = mergeCyclePayload(fresh, { ...next, cycleType: "annual" });
-        if (next.month === annualKey) setAnnualCycle(merged);
-        if (next.month === hrAnnualKey) setHrAnnualCycle(merged);
-        const saved = await saveAnnualCycle(merged);
-        if (saved) {
-          if (saved.month === annualKey) setAnnualCycle(saved);
-          if (saved.month === hrAnnualKey) setHrAnnualCycle(saved);
+
+      const runSave = async () => {
+        try {
+          const fresh = await loadAnnualCycle(next.month);
+          const merged = mergeCyclePayload(fresh, { ...next, cycleType: "annual" });
+          const saved = await saveAnnualCycle(merged);
+          const authoritative = saved || merged;
+          if (myEpoch === annualMutationEpochRef.current) {
+            if (authoritative.month === annualKey) setAnnualCycle(authoritative);
+            if (authoritative.month === hrAnnualKey) setHrAnnualCycle(authoritative);
+          }
           setAnnualStatuses((prev) => ({
             ...prev,
-            [saved.month]: {
-              stage: saved.stage,
-              announcedAt: saved.announcedAt || null,
-              judges: saved.judges || [],
+            [authoritative.month]: {
+              stage: authoritative.stage,
+              announcedAt: authoritative.announcedAt || null,
+              judges: authoritative.judges || [],
             },
           }));
+          setErr(null);
+        } catch (e: unknown) {
+          setErr(e instanceof Error ? e.message : "That annual change didn't save. Ensure the Annual SQL tables exist and try again.");
+        } finally {
+          annualCommitsInFlightRef.current = Math.max(0, annualCommitsInFlightRef.current - 1);
         }
-        setErr(null);
-      } catch (e: unknown) {
-        setErr(e instanceof Error ? e.message : "That annual change didn't save. Ensure the Annual SQL tables exist and try again.");
-      }
-      return;
+      };
+
+      const queued = annualCommitQueueRef.current.then(runSave, runSave);
+      annualCommitQueueRef.current = queued;
+      return queued;
     }
 
     setCycle(next);

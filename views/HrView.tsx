@@ -41,6 +41,7 @@ import {
   panelScore,
   getCycleTimeline,
   getEffectiveEndDate,
+  getAutoStageFromTimeline,
   addDaysToDateStr,
   formatDatePretty,
   isAnnualCycle,
@@ -463,8 +464,12 @@ export const HrView: React.FC<HrViewProps> = ({
       ...currentTimeline,
       [phaseKey]: nextPhase,
     };
+    const nextStage = isAnnual && cycle.stage !== "announced"
+      ? (getAutoStageFromTimeline({ ...cycle, timeline: nextTimeline }) || cycle.stage)
+      : cycle.stage;
     commit({
       ...cycle,
+      stage: nextStage,
       timeline: nextTimeline,
     });
   };
@@ -1120,7 +1125,12 @@ export const HrView: React.FC<HrViewProps> = ({
                     <input
                       type="date"
                       value={phase.startDate}
-                      onChange={(e) => updatePhaseTimeline(key, { startDate: e.target.value })}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (/^\d{4}-\d{2}-\d{2}$/.test(val)) {
+                          updatePhaseTimeline(key, { startDate: val });
+                        }
+                      }}
                       className={inputCls}
                     />
                   </div>
@@ -1132,6 +1142,7 @@ export const HrView: React.FC<HrViewProps> = ({
                       value={effectiveEnd}
                       onChange={(e) => {
                         const val = e.target.value;
+                        if (!/^\d{4}-\d{2}-\d{2}$/.test(val)) return;
                         if (phase.isExtended) {
                           updatePhaseTimeline(key, { isExtended: true, extendedUntil: val });
                         } else {
@@ -1238,7 +1249,7 @@ export const HrView: React.FC<HrViewProps> = ({
             <tbody className="divide-y divide-blue-900/10 bg-white">
               {allUnits.map((unit) => {
                 const currentHod = allEmployees.find(
-                  (e) => e.unitId === unit.id && (e.isHOD || e.role === "hod")
+                  (e) => (e.unitId || "").trim().toLowerCase() === unit.id.toLowerCase() && (e.isHOD || e.role === "hod")
                 );
 
                 return (

@@ -18,7 +18,8 @@ export const UNITS: Unit[] = [
   { id: "Central Purchase", name: "Central Purchase", kind: "Function" },
   { id: "After Market", name: "After Market", kind: "Function" },
   { id: "Central Process", name: "Central Process", kind: "Function" },
-  { id: "Problem Solving", name: "Problem Solving", kind: "Function" }
+  { id: "Problem Solving", name: "Problem Solving", kind: "Function" },
+  { id: "Project Management", name: "Project Management", kind: "Function" }
 ];
 
 export const CATEGORIES: Category[] = [
