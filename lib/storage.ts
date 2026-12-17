@@ -1,5 +1,5 @@
 import { Cycle, Branding, PointsState } from "./types";
-import { emptyCycle, emptyAnnualCycle, isAnnualCycleKey } from "./helpers";
+import { emptyCycle, emptyAnnualCycle, isAnnualCycleKey, normalizeJudges } from "./helpers";
 
 /**
  * 100% SQL SERVER (SSMS) STORAGE LAYER
@@ -101,7 +101,12 @@ export async function loadAnnualCycle(cycleKey: string): Promise<Cycle> {
     if (res.ok) {
       const data = await res.json();
       if (data.found && data.cycle) {
-        return { ...emptyAnnualCycle(cycleKey), ...data.cycle, cycleType: "annual" };
+        return {
+          ...emptyAnnualCycle(cycleKey),
+          ...data.cycle,
+          cycleType: "annual",
+          judges: normalizeJudges(data.cycle.judges, true),
+        };
       }
     }
   } catch (e) {

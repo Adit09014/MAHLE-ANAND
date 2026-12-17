@@ -64,6 +64,9 @@ export const MAX_NOMINATIONS_PER_EMPLOYEE = 2;
 export const MAX_ANNUAL_CFT_PARTICIPANTS = 10;
 export const MAX_ANNUAL_NOMINATIONS_PER_EMPLOYEE = 10;
 export const PANEL_SIZE = 3;
+export const ANNUAL_PANEL_SIZE = 6;
+export const getPanelSizeForCycle = (isAnnual?: boolean): number =>
+  isAnnual ? ANNUAL_PANEL_SIZE : PANEL_SIZE;
 export const POINTS = 10;
 
 export const TORCH_BEARER_VALUES = [

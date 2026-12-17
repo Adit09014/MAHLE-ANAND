@@ -197,7 +197,11 @@ export const JudgeView: React.FC<JudgeViewProps> = ({
           <div>
             <div className="inline-flex items-center gap-1.5 rounded-full border border-sky-200 bg-sky-50 px-3 py-0.5 text-[11px] font-bold uppercase tracking-wider text-sky-900 mb-1">
               <Scale size={13} className="text-sky-600" />
-              <span>Appointed Panel Judge Console</span>
+              <span>
+                {isAnnual
+                  ? `Appointed ${["j4", "j5", "j6"].includes(effectiveJudgeId) ? "Panel 2" : "Panel 1"} Judge Console`
+                  : "Appointed Panel Judge Console"}
+              </span>
             </div>
             <h1 className="text-2xl font-extrabold tracking-tight text-blue-950">
               Panel Candidate Evaluation ({judge?.name || "Panel Judge"})
@@ -285,8 +289,12 @@ export const JudgeView: React.FC<JudgeViewProps> = ({
                     <div className="inline-flex items-center gap-1.5 font-medium">
                       <span>PanelScore =</span>
                       <span className="inline-flex flex-col items-center justify-center text-center px-1 font-mono">
-                        <span className="border-b border-slate-800 pb-0.5 text-[11px] font-bold">Judge1 + Judge2 + Judge3</span>
-                        <span className="pt-0.5 text-[11px] font-bold">3</span>
+                        <span className="border-b border-slate-800 pb-0.5 text-[11px] font-bold">
+                          {isAnnual ? "Judge1 + Judge2 + … + Judge6" : "Judge1 + Judge2 + Judge3"}
+                        </span>
+                        <span className="pt-0.5 text-[11px] font-bold">
+                          {isAnnual ? "6 (or scored judges)" : "3"}
+                        </span>
                       </span>
                       <span>(scale 0–10).</span>
                     </div>
@@ -294,7 +302,9 @@ export const JudgeView: React.FC<JudgeViewProps> = ({
                 </tr>
                 <tr>
                   <td className="py-2.5 px-4 font-bold text-blue-950 border-r border-slate-200">Winner selection</td>
-                  <td className="py-2.5 px-4">Nominee with highest <strong>PanelScore</strong> wins the award for the month.</td>
+                  <td className="py-2.5 px-4">
+                    Nominee with highest <strong>PanelScore</strong> wins the award for the {isAnnual ? "annual cycle" : "month"}.
+                  </td>
                 </tr>
                 <tr>
                   <td className="py-2.5 px-4 font-bold text-blue-950 border-r border-slate-200">Monthly points awarded</td>
@@ -332,10 +342,14 @@ export const JudgeView: React.FC<JudgeViewProps> = ({
             <div className="space-y-1.5 text-xs text-slate-800 pt-1">
               <h4 className="text-sm font-bold text-blue-950 tracking-tight">Example</h4>
               <p className="leading-relaxed">
-                Judge scores: 8, 9, 8 &rarr; Panel Score = (8 + 9 + 8)/3 = 8.33 .
+                {isAnnual
+                  ? "Judge scores (6 judges): 8, 9, 8, 9, 8, 9 → Panel Score = (8 + 9 + 8 + 9 + 8 + 9)/6 = 8.50 ."
+                  : "Judge scores: 8, 9, 8 → Panel Score = (8 + 9 + 8)/3 = 8.33 ."}
               </p>
               <p className="leading-relaxed">
-                Highest Panel Score across nominees wins and receives points equal to their <strong>average panel score (8.33 points)</strong>.
+                {isAnnual
+                  ? "Highest Panel Score across nominees wins the Annual category award (average of submitted judge scores)."
+                  : <>Highest Panel Score across nominees wins and receives points equal to their <strong>average panel score (8.33 points)</strong>.</>}
               </p>
             </div>
           </div>

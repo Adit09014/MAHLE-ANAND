@@ -635,11 +635,19 @@ export default function RRAdmin() {
                   onChange={(e) => setAsJudge(e.target.value)}
                   className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-blue-950 shadow-xs"
                 >
-                  {(modeByTab.judge === "annual" ? annualCycle.judges : cycle.judges).map((j, i) => (
-                    <option key={j.id} value={j.id}>
-                      {j.name ? j.name : `Judge ${i + 1} (unnamed)`}
-                    </option>
-                  ))}
+                  {(modeByTab.judge === "annual" ? annualCycle.judges : cycle.judges).map((j, i) => {
+                    const isAnn = modeByTab.judge === "annual";
+                    const slotLabel = isAnn
+                      ? i < 3
+                        ? `Panel 1 · Judge ${i + 1}`
+                        : `Panel 2 · Judge ${i - 2}`
+                      : `Judge ${i + 1}`;
+                    return (
+                      <option key={j.id} value={j.id}>
+                        {j.name ? `${slotLabel}: ${j.name}` : `${slotLabel} (unnamed)`}
+                      </option>
+                    );
+                  })}
                 </select>
                 {(currentUser?.role === "judge" || currentUser?.isPanelJudge) && (
                   <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-400">

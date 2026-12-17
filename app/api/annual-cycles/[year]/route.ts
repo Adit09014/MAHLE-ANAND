@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import getPool, { sql } from "@/lib/mssql";
 import { Cycle, Nomination } from "@/lib/types";
-import { getDefaultTimeline, getCftUniqueParticipants } from "@/lib/helpers";
+import { getDefaultTimeline, getCftUniqueParticipants, normalizeJudges } from "@/lib/helpers";
 import { MAX_ANNUAL_CFT_PARTICIPANTS } from "@/lib/constants";
 
 export const dynamic = "force-dynamic";
@@ -27,7 +27,14 @@ export async function GET(
 
     const cycleData: Cycle = JSON.parse(result.recordset[0].DataJSON);
     return NextResponse.json(
-      { found: true, cycle: { ...cycleData, cycleType: "annual" } },
+      {
+        found: true,
+        cycle: {
+          ...cycleData,
+          cycleType: "annual",
+          judges: normalizeJudges(cycleData.judges, true),
+        },
+      },
       { headers: { "Cache-Control": "no-store" } }
     );
   } catch (error) {
@@ -211,11 +218,7 @@ export async function POST(
       month: cycleKey,
       cycleType: "annual",
       stage: body.stage || existing.stage || "nomination",
-      judges: body.judges || existing.judges || [
-        { id: "j1", name: "" },
-        { id: "j2", name: "" },
-        { id: "j3", name: "" },
-      ],
+      judges: normalizeJudges(body.judges || existing.judges, true),
       nominations: mergedNominations,
       endorsed: mergedEndorsed,
       scores: mergedScores,

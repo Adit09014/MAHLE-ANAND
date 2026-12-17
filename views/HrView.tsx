@@ -32,7 +32,7 @@ import {
   Building2,
   History,
 } from "lucide-react";
-import { STAGES, PANEL_SIZE, POINTS, UNITS, CATEGORIES, catById, unitById, getDynamicUnits } from "../lib/constants";
+import { STAGES, POINTS, UNITS, CATEGORIES, catById, unitById, getDynamicUnits, getPanelSizeForCycle } from "../lib/constants";
 import {
   results,
   getTopWinners,
@@ -48,6 +48,7 @@ import {
   formatCycleLabel,
   getCftScoreKey,
   getCftUniqueParticipants,
+  normalizeJudges,
 } from "../lib/helpers";
 import { saveBranding, savePoints } from "../lib/storage";
 import { Cycle, Nomination, PointsState, Branding, CycleTimeline, PhaseTimeline } from "../lib/types";
@@ -137,6 +138,11 @@ export const HrView: React.FC<HrViewProps> = ({
   const [logoSaved, setLogoSaved] = useState(false);
   const [enablingAnnualYear, setEnablingAnnualYear] = useState(false);
   const isAnnual = isAnnualCycle(cycle);
+  const panelSize = getPanelSizeForCycle(isAnnual);
+  const panelJudges = useMemo(
+    () => normalizeJudges(cycle.judges, isAnnual),
+    [cycle.judges, isAnnual]
+  );
 
   // Employee data for HOD & Judge resolution
   const [allEmployees, setAllEmployees] = useState<EmployeeRecord[]>([]);
@@ -497,7 +503,7 @@ export const HrView: React.FC<HrViewProps> = ({
   };
 
   const setJudge = async (slotId: string, empCode: string) => {
-    const nextJudges = cycle.judges.map((j) => {
+    const nextJudges = panelJudges.map((j) => {
       if (j.id !== slotId) return j;
       const matchHod = allEmployees.find((h) => h.code === empCode);
       return {
@@ -639,9 +645,16 @@ export const HrView: React.FC<HrViewProps> = ({
         "Employee",
         "Code",
         "Department",
-        "Judge 1",
-        "Judge 2",
-        "Judge 3",
+        ...(isAnnual
+          ? [
+              "Panel 1 - Judge 1",
+              "Panel 1 - Judge 2",
+              "Panel 1 - Judge 3",
+              "Panel 2 - Judge 1",
+              "Panel 2 - Judge 2",
+              "Panel 2 - Judge 3",
+            ]
+          : ["Judge 1", "Judge 2", "Judge 3"]),
         "Panel average",
         "Result",
       ],
@@ -675,9 +688,7 @@ export const HrView: React.FC<HrViewProps> = ({
           displayName,
           displayCode,
           unitById(x.nom.unit)?.name || x.nom.unit,
-          String(s.j1 ?? ""),
-          String(s.j2 ?? ""),
-          String(s.j3 ?? ""),
+          ...panelJudges.map((j) => String(s[j.id] ?? "")),
           x.avg === null ? "" : x.avg.toFixed(2),
           resultLabel,
         ]);
@@ -1021,7 +1032,7 @@ export const HrView: React.FC<HrViewProps> = ({
             <p className="text-2xl font-black text-blue-950">
               {res.flatMap((r) => r.ranked).reduce((a, x) => a + x.count, 0)}
               <span className="text-sm text-slate-400 font-semibold">
-                {" "}/ {res.flatMap((r) => r.ranked).length * PANEL_SIZE}
+                {" "}/ {res.flatMap((r) => r.ranked).length * panelSize}
               </span>
             </p>
             <span className="text-[11px] text-sky-700 font-medium">Panel Votes Submitted</span>
@@ -1312,42 +1323,70 @@ export const HrView: React.FC<HrViewProps> = ({
         </div>
       </Card>
 
-      {/* 4. Panel Judge Selection (HODs Only, Max 3 Allowed) */}
-      <Card className="p-6 border border-blue-900/10 shadow-sm bg-white">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-blue-900/10 pb-4">
-          <div>
-            <h3 className="text-base font-bold text-blue-950 flex items-center gap-2">
-              <Scale size={18} className="text-emerald-600" />
-              HOD Judging Panel Selection for {monthLabel}
-            </h3>
-            <p className="mt-1 text-xs text-blue-900/60">
-              Select 3 registered HODs to serve on the monthly Panel Scoring Committee. Appointed judges gain access to the Panel Scoring page.
-            </p>
+      {/* 4. Panel 1 (Preserved) & Panel 2 (Annual Only) Judge Selection */}
+      {[
+        {
+          id: "panel1",
+          title: isAnnual
+            ? `Panel 1 — HOD Judging Panel Selection for ${monthLabel}`
+            : `HOD Judging Panel Selection for ${monthLabel}`,
+          desc: isAnnual
+            ? "Primary 3-judge panel (preserved). Existing Panel 1 appointments and scores stay intact."
+            : "Select 3 registered HODs to serve on the monthly Panel Scoring Committee. Appointed judges gain access to the Panel Scoring page.",
+          pill: isAnnual ? "Panel 1 · Max 3 HOD Judges" : "Max 3 HOD Judges Allowed",
+          slots: isAnnual ? panelJudges.slice(0, 3) : panelJudges,
+          slotPrefix: isAnnual ? "Panel 1 · HOD Judge" : "HOD Judge",
+          cardCls: "p-6 border border-blue-900/10 shadow-sm bg-white",
+          headerBorderCls: "border-blue-900/10",
+          iconCls: "text-emerald-600",
+        },
+        ...(isAnnual
+          ? [
+              {
+                id: "panel2",
+                title: "Panel 2 — Additional HOD Judging Panel (Annual Only)",
+                desc: "Assign up to 3 additional registered HODs in Panel 2. Scores from Panel 1 and Panel 2 average together into PanelScore for winner declaration.",
+                pill: "Panel 2 · Max 3 HOD Judges",
+                slots: panelJudges.slice(3, 6),
+                slotPrefix: "Panel 2 · HOD Judge",
+                cardCls: "p-6 border border-indigo-200/80 shadow-sm bg-gradient-to-br from-white via-white to-indigo-50/30",
+                headerBorderCls: "border-indigo-900/10",
+                iconCls: "text-indigo-600",
+              },
+            ]
+          : []),
+      ].map((panel) => (
+        <Card key={panel.id} className={panel.cardCls}>
+          <div className={`flex flex-wrap items-center justify-between gap-3 border-b ${panel.headerBorderCls} pb-4`}>
+            <div>
+              <h3 className="text-base font-bold text-blue-950 flex items-center gap-2">
+                <Scale size={18} className={panel.iconCls} />
+                {panel.title}
+              </h3>
+              <p className="mt-1 text-xs text-blue-900/60">{panel.desc}</p>
+            </div>
+            <Pill tone="good">{panel.pill}</Pill>
           </div>
-          <Pill tone="good">Max 3 HOD Judges Allowed</Pill>
-        </div>
-        <div className="mt-5 grid gap-4 sm:grid-cols-3">
-          {cycle.judges.map((j, i) => (
-            <Field key={j.id} label={`HOD Judge ${i + 1} Appointment`}>
-              <select
-                className={inputCls}
-                value={j.code || ""}
-                onChange={(e) => setJudge(j.id, e.target.value)}
-              >
-                <option value="">Select Registered HOD</option>
-                {hodsList.map((h) => {
-                  const labelName = `${h.name} — ${h.code} (${unitById(h.unitId)?.name || h.unitId})`;
-                  return (
+          <div className="mt-5 grid gap-4 sm:grid-cols-3">
+            {panel.slots.map((j, i) => (
+              <Field key={j.id} label={`${panel.slotPrefix} ${i + 1} Appointment`}>
+                <select
+                  className={inputCls}
+                  value={j.code || ""}
+                  onChange={(e) => setJudge(j.id, e.target.value)}
+                >
+                  <option value="">Select Registered HOD</option>
+                  {hodsList.map((h) => (
                     <option key={h.code} value={h.code}>
-                      {labelName}
+                      {`${h.name} — ${h.code} (${unitById(h.unitId)?.name || h.unitId})`}
                     </option>
-                  );
-                })}
-              </select>
-            </Field>
-          ))}
-        </div>
-      </Card>
+                  ))}
+                </select>
+              </Field>
+            ))}
+          </div>
+        </Card>
+      ))}
 
       {/* 5. Live Standings & Results Preview */}
       <div>
@@ -1440,7 +1479,7 @@ export const HrView: React.FC<HrViewProps> = ({
                             {x.avg === null ? "—" : x.avg.toFixed(2)} Pts
                           </span>
                           <span className="font-mono text-[10px] text-slate-400">
-                            ({x.count}/{PANEL_SIZE})
+                            ({x.count}/{panelSize})
                           </span>
                         </div>
                       </li>

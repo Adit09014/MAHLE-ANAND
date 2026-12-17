@@ -1,5 +1,5 @@
-import { Cycle, Nomination, PanelScoreResult, RankedNominee, CategoryResult, CycleTimeline, PhaseTimeline, CftTeamMember, ProofAttachmentRef } from "./types";
-import { CATEGORIES, ANNUAL_CATEGORIES, TORCH_BEARER_VALUES } from "./constants";
+import { Cycle, Nomination, PanelScoreResult, RankedNominee, CategoryResult, CycleTimeline, PhaseTimeline, CftTeamMember, ProofAttachmentRef, Judge } from "./types";
+import { CATEGORIES, ANNUAL_CATEGORIES, TORCH_BEARER_VALUES, PANEL_SIZE, ANNUAL_PANEL_SIZE } from "./constants";
 
 export function isAnnualCycleKey(key?: string | null): boolean {
   return Boolean(key && key.toUpperCase().startsWith("ANNUAL-"));
@@ -236,16 +236,23 @@ export function formatDatePretty(dateStr: string): string {
   return `${day}${suffix} ${month}`;
 }
 
+export function normalizeJudges(judges?: Judge[] | null, isAnnual = false): Judge[] {
+  const count = isAnnual ? ANNUAL_PANEL_SIZE : PANEL_SIZE;
+  const existing = Array.isArray(judges) ? judges : [];
+  return Array.from({ length: count }, (_, idx) => {
+    const id = `j${idx + 1}`;
+    const match = existing.find((j) => j.id === id);
+    return match ? { ...match, id } : { id, name: "" };
+  });
+}
+
 export function emptyCycle(month: string): Cycle {
+  const annual = isAnnualCycleKey(month);
   return {
     month,
-    cycleType: isAnnualCycleKey(month) ? "annual" : "monthly",
+    cycleType: annual ? "annual" : "monthly",
     stage: "nomination",
-    judges: [
-      { id: "j1", name: "" },
-      { id: "j2", name: "" },
-      { id: "j3", name: "" },
-    ],
+    judges: normalizeJudges([], annual),
     nominations: [],
     endorsed: {},
     scores: {},
@@ -259,11 +266,7 @@ export function emptyAnnualCycle(cycleKey: string): Cycle {
     month: cycleKey,
     cycleType: "annual",
     stage: "nomination",
-    judges: [
-      { id: "j1", name: "" },
-      { id: "j2", name: "" },
-      { id: "j3", name: "" },
-    ],
+    judges: normalizeJudges([], true),
     nominations: [],
     endorsed: {},
     scores: {},
@@ -274,7 +277,7 @@ export function emptyAnnualCycle(cycleKey: string): Cycle {
 
 export function panelScore(cycle: Cycle, nomId: string): PanelScoreResult {
   const s = cycle.scores[nomId] || {};
-  const vals = Object.values(s).filter((v): v is number => typeof v === "number");
+  const vals = Object.values(s).filter((v): v is number => typeof v === "number" && v >= 0);
   if (!vals.length) return { avg: null, count: 0, vals };
   return {
     avg: vals.reduce((a, b) => a + b, 0) / vals.length,
